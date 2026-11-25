@@ -29,7 +29,7 @@ export function AffectedProduct({ product }: Props) {
           <li
             key={`${op}${ver}`}
             className={
-              op === "affected" ? "bg-red-light" : op === "unaffected" ? "bg-green-light" : ""
+              op === "affected" ? "bg-faint-red" : op === "unaffected" ? "bg-faint-green" : ""
             }
             title={op}
           >

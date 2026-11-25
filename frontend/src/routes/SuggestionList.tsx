@@ -116,7 +116,7 @@ export function SuggestionList() {
       )}
 
       {isError && (
-        <p className="rounded box bg-red-light">
+        <p className="rounded box bg-faint-red">
           Failed to load suggestions: {getApiErrorMessage(error)}
         </p>
       )}

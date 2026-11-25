@@ -15,7 +15,7 @@
 
 .dividers > *:not(:last-child) {
   padding-bottom: var(--space-s);
-  border-bottom: var(--border-thin) solid var(--light-gray);
+  border-bottom: var(--border-thin) solid var(--faint-gray);
 }
 
 .row {
@@ -47,7 +47,7 @@
 }
 
 .ignoredToggle:hover {
-  color: black;
+  color: var(--fg);
 }
 
 .ignoredToggle[data-state="on"] {

@@ -1,6 +1,6 @@
 .item {
   padding: var(--space-xs) 0.8em;
-  background: var(--light-gray);
+  background: var(--faint-gray);
 }
 
 .item:hover {

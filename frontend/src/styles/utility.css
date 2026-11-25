@@ -42,7 +42,7 @@
 
 .btn {
   font-size: 1em;
-  border: solid var(--border-thick) white;
+  border: solid var(--border-thick) var(--bg);
   border-radius: var(--radius);
   padding: var(--space-xs) var(--space-s);
   outline-width: var(--border-thick);
@@ -54,7 +54,7 @@
 
 .btn:disabled {
   cursor: not-allowed;
-  --btn-disabled-stripe: rgba(0, 0, 0, 0.12);
+  --btn-disabled-stripe: light-dark(rgb(0 0 0 / 0.12), rgb(255 255 255 / 0.12));
   background-image: repeating-linear-gradient(
     -45deg,
     var(--btn-disabled-stripe) 0,
@@ -76,7 +76,8 @@
 }
 
 .btn-gray {
-  background-color: var(--gray);
+  /* Dark --gray is tuned for muted text and too bright as a button fill. */
+  background-color: light-dark(var(--gray), var(--faint-gray));
   outline-color: var(--gray);
   color: white;
 }
@@ -102,7 +103,7 @@
 }
 
 .btn-plain:not(:disabled):hover {
-  background-color: var(--light-gray);
+  background-color: var(--faint-gray);
 }
 
 .btn-plain:disabled {
@@ -130,7 +131,7 @@
  */
 
 .join {
-  border: solid var(--border-thick) white;
+  border: solid var(--border-thick) var(--bg);
   border-radius: var(--radius);
   outline-width: var(--border-thick);
   align-items: stretch;
@@ -218,9 +219,9 @@
 }
 
 .tag-gray {
-  color: black;
+  color: var(--fg);
   border: var(--border-thin) solid var(--gray);
-  background-color: var(--light-gray);
+  background-color: var(--faint-gray);
 }
 
 /* Text
@@ -228,7 +229,8 @@
  * Typography and text styling utilities:
  *
  * .text-xl, .text-l - Font size variants
- * .text-white - White text color
+ * .text-default - Default text color (black, or light in dark mode)
+ * .text-white - White text color, for use on saturated backgrounds
  * .text-gray - Dimmed gray text color
  * .bold - Bold font weight
  * .monospace - Apply monospace font
@@ -244,8 +246,8 @@
   font-size: var(--text-l);
 }
 
-.text-black {
-  color: black;
+.text-default {
+  color: var(--fg);
 }
 
 .text-white {
@@ -444,7 +446,7 @@
 }
 
 .shadow {
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+  box-shadow: 0 4px 12px light-dark(rgb(0 0 0 / 0.15), rgb(255 255 255 / 0.15));
 }
 
 .circle {
@@ -519,10 +521,10 @@ details.details-marker-outside > summary {
 }
 
 .loading {
-  background: linear-gradient(90deg, var(--light-gray) 25%, white 50%, var(--light-gray) 75%);
+  background: linear-gradient(90deg, var(--faint-gray) 25%, var(--bg) 50%, var(--faint-gray) 75%);
   background-size: 200% 100%;
   animation: skeleton-shimmer 1.5s ease-in-out infinite;
-  border: var(--border-thin) solid var(--light-gray);
+  border: var(--border-thin) solid var(--faint-gray);
 }
 
 /* Cursor
@@ -537,34 +539,31 @@ details.details-marker-outside > summary {
 /* Background
  *
  * Background color utilities for theme colors (yellow, red, green, nixos-blue).
+ * .bg is the page background, e.g. for popovers.
  */
 
-.bg-white {
-  background-color: white;
+.bg {
+  background-color: var(--bg);
 }
 
-.bg-gray-light {
-  background-color: var(--light-gray);
+.bg-faint-gray {
+  background-color: var(--faint-gray);
 }
 
-.bg-yellow-light {
-  background-color: var(--light-yellow);
+.bg-faint-yellow {
+  background-color: var(--faint-yellow);
 }
 
 .bg-red {
   background-color: var(--red);
 }
 
-.bg-red-light {
-  background-color: var(--light-red);
+.bg-faint-red {
+  background-color: var(--faint-red);
 }
 
-.bg-green {
-  background-color: var(--green);
-}
-
-.bg-green-light {
-  background-color: var(--light-green);
+.bg-faint-green {
+  background-color: var(--faint-green);
 }
 
 .bg-nixos-blue {

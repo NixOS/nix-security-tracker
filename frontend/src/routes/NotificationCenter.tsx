@@ -106,7 +106,7 @@ export function NotificationCenter() {
       )}
 
       {isError && (
-        <p className="rounded box bg-red-light">
+        <p className="rounded box bg-faint-red">
           Failed to load notifications: {getApiErrorMessage(error)}
         </p>
       )}

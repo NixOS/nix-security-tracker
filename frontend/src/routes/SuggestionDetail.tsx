@@ -17,7 +17,7 @@ export function SuggestionDetail() {
   );
 
   if (Number.isNaN(id)) {
-    return <p className="rounded box bg-red-light">Invalid suggestion ID.</p>;
+    return <p className="rounded box bg-faint-red">Invalid suggestion ID.</p>;
   }
 
   if (isLoading) {
@@ -30,9 +30,9 @@ export function SuggestionDetail() {
 
   if (isError) {
     if (error instanceof ApiError && error.status === 404) {
-      return <p className="rounded box bg-red-light">Suggestion not found.</p>;
+      return <p className="rounded box bg-faint-red">Suggestion not found.</p>;
     }
-    return <p className="rounded box bg-red-light">Failed to load suggestion.</p>;
+    return <p className="rounded box bg-faint-red">Failed to load suggestion.</p>;
   }
 
   if (!data) {
