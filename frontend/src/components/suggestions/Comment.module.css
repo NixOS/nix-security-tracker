@@ -11,17 +11,17 @@
 }
 
 .pending {
-  background-color: var(--light-yellow);
+  background-color: var(--faint-yellow);
 }
 
 .saving {
-  background-color: var(--light-yellow);
+  background-color: var(--faint-yellow);
 }
 
 .saved {
-  background-color: var(--light-green);
+  background-color: var(--faint-green);
 }
 
 .error {
-  background-color: var(--light-red);
+  background-color: var(--faint-red);
 }

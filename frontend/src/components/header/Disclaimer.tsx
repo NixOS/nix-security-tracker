@@ -1,6 +1,6 @@
 import { useServerInfo } from "@/hooks/useServerInfo";
 
-const className = "box compact column centered bg-yellow-light";
+const className = "box compact column centered bg-faint-yellow";
 
 export function Disclaimer() {
   const serverInfo = useServerInfo();

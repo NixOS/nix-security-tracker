@@ -252,8 +252,8 @@ function AttributeTitle({ attribute }: { attribute: string }) {
 }
 
 function versionStatusClass(status: string | null): string {
-  if (status === "affected") return "bg-red-light";
-  if (status === "unaffected") return "bg-green-light";
+  if (status === "affected") return "bg-faint-red";
+  if (status === "unaffected") return "bg-faint-green";
   return "";
 }
 

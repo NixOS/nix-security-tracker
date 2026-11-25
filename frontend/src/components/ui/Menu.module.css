@@ -25,12 +25,12 @@
 }
 
 .item[data-highlighted] {
-  background-color: var(--light-gray);
+  background-color: var(--faint-gray);
 }
 
 .separator {
   border: none;
   height: var(--border-thin);
-  background-color: var(--light-gray);
+  background-color: var(--faint-gray);
   margin: var(--space-3xs) 0;
 }

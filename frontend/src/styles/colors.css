@@ -2,16 +2,24 @@
  * You are expected to only use these colors and add new ones there only if strictly necessary.
  * Colors should not be defined outside this file.
  * In other css files like `utility.css`, colors are referenced with `var(--color-name)`.
+ *
+ * Light and dark themes follow the OS preference, different colors are selected with
+ * light-dark(light, dark).
  */
 
 :root {
+  color-scheme: light dark;
+
+  --bg: light-dark(white, #12151c);
+  --fg: light-dark(black, white);
   --green: #5eb55e;
-  --gray: #999;
+  --gray: light-dark(#999, #7d828c);
   --red: #cc2d24;
-  --light-red: #f9ccca;
-  --light-green: #dbfcdb;
-  --light-yellow: #fcfaba;
-  --light-gray: #eee;
-  /* Source: https://github.com/NixOS/branding/blob/main/package-sets/top-level/nixos-branding/nixos-color-palette/colors.toml#L92 */
-  --nixos-blue: #15213a;
+  --faint-red: light-dark(#f9ccca, #6a2320);
+  --faint-green: light-dark(#dbfcdb, #1d3b1f);
+  --faint-yellow: light-dark(#fcfaba, #3d3a12);
+  --faint-gray: light-dark(#eee, #2c313c);
+  /* Source: https://github.com/NixOS/branding/blob/main/package-sets/top-level/nixos-branding/nixos-color-palette/colors.toml#L92
+   * The dark variant is lighter, so selected elements stand out on the dark page. */
+  --nixos-blue: light-dark(#15213a, #294684);
 }
