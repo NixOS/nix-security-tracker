@@ -84,12 +84,19 @@ def _cluster_batch(
 ) -> ClusterResult:
     """
     For each derivation-path group:
-    1. If any attrpath in the group is already registered, use the associated package.
-    2. Otherwise find or create a package by `(pname, homepage)`, with intra-batch deduplication so two derivations with the same key share one package.
+    1. If any attrpath in the group is already registered, use the associated package, whatever its pname or homepage.
+    2. Otherwise use the oldest package with the same `(pname, homepage)`, or create one.
+       `(pname, homepage)` is a clustering heuristic, not an identity: packages are equivalence classes
+       over attrpaths curated by users, so several packages may share it.
+       Groups in the same batch with the same key share one package.
+       E.g. given package `foo` (attrpath `foo`, homepage `foo.com`):
+       - attrpath `python3.foo`, pname `python-foo`, homepage `foo.com` -> new package `python-foo`
+       - attrpath `foo`, pname `python-foo` -> package `foo`
+       - attrpath `python3.foo`, pname `foo`, homepage `foo.com` -> package `foo`, which gains attrpath `python3.foo`
     3. Register any new attrpaths for the resolved package.
 
     Newly created packages inherit `homepage` and `description` from the derivation that brought them in.
-    For existing packages, `homepage` and `description` are overwritten only when `update_packages`.
+    For existing packages, `name`, `homepage` and `description` are overwritten only when `update_packages`.
     Maintainers are replaced by those of the package's derivations on the tracking branch, if the batch has any, since that's the source of truth for maintainers.
     After assignment, `homepage` and `description` are nulled on the clustered derivations since the deduplicated values now live on the package.
     """
@@ -142,6 +149,17 @@ def _cluster_batch(
             # `xact=True` releases the lock when the surrounding transaction ends.
             pglock.advisory(attribute, xact=True).acquire()
 
+        # (pname, homepage) is not unique, so also serialize creating packages by it.
+        # Otherwise concurrent workers with different attrpaths but the same key would each create a package.
+        # Taken after all attrpath locks, again sorted, so every worker acquires in the same order.
+        name_homepage_keys = {
+            (parse_drv_name(drv.name)[0], drv.metadata__homepage) for drv in drvs
+        }
+        for pname, homepage in sorted(
+            name_homepage_keys, key=lambda key: (key[0], key[1] or "")
+        ):
+            pglock.advisory(f"package:{pname}:{homepage}", xact=True).acquire()
+
         # NOTE(@fricklerhandwerk): Extracted query into procedure to instrument testing against race conditions.
         attrpath_to_pkg = package_from_attrs(drvs)
 
@@ -150,13 +168,12 @@ def _cluster_batch(
 
         new_links: list[PackageDerivation] = []
         new_attrpaths: list[PackageAttrpath] = []
-        # Deduplicates across groups that share the same `(pname, homepage)` but have different derivation paths.
         seen: dict[tuple[str, str | None], Package] = {}
         updated: set[int] = set()
         created: set[int] = set()
-        # Packages whose `homepage`/`description` should be updated; stores the values directly
+        # Packages whose `name`/`homepage`/`description` should be updated; stores the values directly
         # rather than holding a reference to the full derivation row.
-        to_update: dict[int, tuple[str | None, str | None]] = {}
+        to_update: dict[int, tuple[str, str | None, str | None]] = {}
         done: list[int] = []
 
         for _, group_iter in groupby(drvs, key=lambda drv: drv.derivation_path):
@@ -174,28 +191,37 @@ def _cluster_batch(
                 None,
             )
 
+            pname, _ = parse_drv_name(first.name)
+            homepage: str | None = first.metadata__homepage
+            description: str | None = first.metadata__description
+            key = (pname, homepage)
+
             if pkg is None:
-                pname, _ = parse_drv_name(first.name)
-                homepage: str | None = first.metadata__homepage
-                description: str | None = first.metadata__description
-                key = (pname, homepage)
+                # FIXME(@fricklerhandwerk): Figure out a way to express the `<package>_<version>` pattern.
+                # Right now we'd cluster `nodejs`, `nodejs_22`, `nodejs_24` into one package although they point to different NodeJS releases.
+                # We keep it that way for now, because triagers can merge and split packages dynamically and ignoring will be per attribute.
+                # But eventually this should get fixed, because otherwise it will create churn for users.
                 if key not in seen:
-                    pkg, was_created = Package.objects.get_or_create(
-                        name=pname,
-                        homepage=homepage,
-                        defaults={"description": description},
+                    # Several packages may share the key; prefer the oldest, most likely curated one.
+                    # `homepage=None` filters with `IS NULL`, so missing homepages match each other.
+                    existing = (
+                        Package.objects.filter(name=pname, homepage=homepage)
+                        .order_by("pk")
+                        .first()
                     )
-                    seen[key] = pkg
-                    if was_created:
-                        created.add(pkg.pk)
+                    if existing is None:
+                        existing = Package.objects.create(
+                            name=pname, homepage=homepage, description=description
+                        )
+                        created.add(existing.pk)
                     elif update_packages:
-                        to_update[pkg.pk] = (homepage, description)
+                        to_update[existing.pk] = (pname, homepage, description)
+                    seen[key] = existing
                 pkg = seen[key]
             elif update_packages:
-                to_update[pkg.pk] = (
-                    first.metadata__homepage,
-                    first.metadata__description,
-                )
+                to_update[pkg.pk] = (pname, homepage, description)
+                # Later groups in this batch should find the package under its updated key.
+                seen.setdefault(key, pkg)
 
             updated.add(pkg.pk)
             for drv in group:
@@ -212,30 +238,12 @@ def _cluster_batch(
         PackageDerivation.objects.bulk_create(new_links, ignore_conflicts=True)
         set_package_maintainers(maintainer_sources)
 
+        # Applied before the transaction commits, so the next batch matches on the updated values.
         if to_update:
-            # Keep the current homepage where updating it would collapse two distinct packages sharing a name.
-            # This would happen if one of them gets the homepage of the other one, including an empty homepage.
-            # FIXME(@fricklerhandwerk): Converging homepages mean the packages are the same, so they should be merged instead.
-            current: dict[int, tuple[str, str | None]] = {}
-            taken: dict[tuple[str, str | None], int] = {}
-            for pk, name, homepage in Package.objects.filter(
-                name__in=Package.objects.filter(pk__in=to_update).values("name")
-            ).values_list("pk", "name", "homepage"):
-                taken[(name, homepage)] = pk
-                if pk in to_update:
-                    current[pk] = (name, homepage)
-            for pk, (homepage, description) in to_update.items():
-                name, current_homepage = current[pk]
-                # Claiming the new identity prevents two packages within the batch from colliding with each other.
-                if taken.setdefault((name, homepage), pk) != pk:
-                    to_update[pk] = (current_homepage, description)
-
             packages = list(Package.objects.filter(pk__in=to_update).only("pk"))
             for pkg in packages:
-                homepage, description = to_update[pkg.pk]
-                pkg.homepage = homepage
-                pkg.description = description
-            Package.objects.bulk_update(packages, ["homepage", "description"])
+                pkg.name, pkg.homepage, pkg.description = to_update[pkg.pk]
+            Package.objects.bulk_update(packages, ["name", "homepage", "description"])
 
         # The values now live on the package; clear the per-derivation copies to reclaim space.
         NixDerivationMeta.objects.filter(pk__in=done).update(
