@@ -21,6 +21,7 @@ class Migration(migrations.Migration):
 
     dependencies = [
         ("shared", "0104_sha1_commit_constraints"),
+        ("pgpubsub", "0006_payload_stores_proper_jsonb"),
     ]
 
     operations = [
