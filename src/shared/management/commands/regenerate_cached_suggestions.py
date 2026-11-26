@@ -1,13 +1,14 @@
 import logging
 import time
 from argparse import ArgumentParser
+from itertools import batched
 from typing import Any
 
 from django.core.management.base import BaseCommand
 from django.db.models import Exists, OuterRef, Q
 from prometheus_client import CollectorRegistry, Gauge
 
-from shared.cache_suggestions import cache_suggestion
+from shared.cache_suggestions import cache_suggestion, cache_suggestions
 from shared.metrics import write_metrics_textfile
 from shared.models.cached import CachedSuggestions
 from shared.models.linkage import CVEDerivationClusterProposal
@@ -58,11 +59,20 @@ class Command(BaseCommand):
             )
 
         count = 0
+        slowest_chunk = 0.0
         start = time.time()
-        # FIXME(@fricklerhandwerk): Do this chunk-wise in bulk.
-        for suggestion in proposals:
+        # Suggestions locked by someone else while their chunk was cached.
+        locked: list[CVEDerivationClusterProposal] = []
+        # The suggestions of a chunk stay locked until all of them are cached, and requests that write to one of them wait that long.
+        # Therefore we keep the chunk size small, to avoid individual cache access blocking too long.
+        for chunk in batched(proposals, 100):
+            chunk_start = time.time()
+            locked += cache_suggestions(chunk, skip_locked=True)
+            count += len(chunk)
+            slowest_chunk = max(slowest_chunk, time.time() - chunk_start)
+        # Waiting is safe here, since this holds no other suggestion lock meanwhile.
+        for suggestion in locked:
             cache_suggestion(suggestion)
-            count += 1
         duration = time.time() - start
 
         registry = CollectorRegistry()
@@ -76,6 +86,11 @@ class Command(BaseCommand):
             "Suggestions regenerated in last run",
             registry=registry,
         ).set(float(count))
+        Gauge(
+            "sectracker_cache_regeneration_slowest_chunk_seconds",
+            "Duration of the slowest chunk in last run",
+            registry=registry,
+        ).set(slowest_chunk)
         write_metrics_textfile("cache_regeneration", registry)
 
         self.stdout.write(
