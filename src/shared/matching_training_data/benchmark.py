@@ -7,6 +7,7 @@ Call the linkage resolver only - do not persist new proposals.
 
 from __future__ import annotations
 
+import hashlib
 import math
 from collections import Counter, defaultdict
 from collections.abc import Iterable
@@ -326,3 +327,13 @@ def training_corpus_queryset() -> QuerySet[CVEDerivationClusterProposal]:
         )
         .order_by("pk")
     )
+
+
+def sample_corpus(
+    proposals: QuerySet[CVEDerivationClusterProposal], size: int
+) -> QuerySet[CVEDerivationClusterProposal]:
+    pks = sorted(
+        proposals.values_list("pk", flat=True),
+        key=lambda pk: hashlib.md5(str(pk).encode()).hexdigest(),
+    )
+    return proposals.filter(pk__in=pks[:size])
