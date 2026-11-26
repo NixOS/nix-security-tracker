@@ -16,7 +16,7 @@ from pydantic import BaseModel, field_serializer
 
 from shared.models import NixDerivation, NixMaintainer
 from shared.models.cached import CachedSuggestions
-from shared.models.cve import AffectedProduct, Metric, Reference, Version
+from shared.models.cve import AffectedProduct, CveRecord, Metric, Reference, Version
 from shared.models.linkage import (
     CVEDerivationClusterProposal,
     MaintainerOverlay,
@@ -304,9 +304,16 @@ def lock_suggestions(
 
 def cache_suggestions(suggestions: Sequence[CVEDerivationClusterProposal]) -> None:
     with lock_suggestions(suggestions) as lock:
+        cve_pks = {s.cve_id for s in suggestions}
+        cve_ids = dict(
+            CveRecord.objects.filter(pk__in=cve_pks).values_list("pk", "cve_id")
+        )
+
         cached = []
         for suggestion in suggestions:
-            payload = build_cached_suggestion(suggestion, lock)
+            payload = build_cached_suggestion(
+                suggestion, cve_ids[suggestion.cve_id], lock
+            )
             if payload is not None:
                 cached.append(
                     CachedSuggestions(
@@ -339,6 +346,7 @@ def cache_suggestions(suggestions: Sequence[CVEDerivationClusterProposal]) -> No
 
 def build_cached_suggestion(
     suggestion: CVEDerivationClusterProposal,
+    cve_id: str,
     lock: SuggestionLock,
 ) -> CachedSuggestion | None:
     assert suggestion.pk in lock.pks
@@ -431,7 +439,7 @@ def build_cached_suggestion(
 
     return CachedSuggestion(
         pk=suggestion.pk,
-        cve_id=suggestion.cve.cve_id,
+        cve_id=cve_id,
         title=title,
         description=description,
         affected_products=affected_products,
