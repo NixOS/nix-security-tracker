@@ -2,10 +2,10 @@ from typing import Any, cast
 
 from django.template.defaultfilters import truncatewords
 from drf_spectacular.utils import extend_schema_field
-from rest_framework import serializers
+from rest_framework import serializers as drf
 from rest_framework.utils.serializer_helpers import ReturnList
 
-from api.suggestions.serializers import SuggestionSerializer
+import api.suggestions.serializers
 from shared.models import NixpkgsIssue
 from shared.models.issue import EventType, GitHubItem
 
@@ -23,7 +23,7 @@ GITHUB_ISSUE_STATES = state_names(EventType.ISSUE)
 GITHUB_PULL_REQUEST_STATES = state_names(EventType.PULL_REQUEST)
 
 
-class GitHubStateField(serializers.ChoiceField):
+class GitHubStateField(drf.ChoiceField):
     def __init__(self, choices: list[str], **kwargs: Any) -> None:
         super().__init__(choices=choices, read_only=True, **kwargs)
 
@@ -31,10 +31,10 @@ class GitHubStateField(serializers.ChoiceField):
         return cast(str, value.name)
 
 
-class GitHubPullRequestSerializer(serializers.ModelSerializer):
+class GitHubPullRequest(drf.ModelSerializer):
     """A GitHub pull request and its current state."""
 
-    url = serializers.URLField(read_only=True)
+    url = drf.URLField(read_only=True)
     state = GitHubStateField(GITHUB_PULL_REQUEST_STATES)
 
     class Meta:
@@ -42,18 +42,18 @@ class GitHubPullRequestSerializer(serializers.ModelSerializer):
         fields = ["url", "number", "state"]
 
 
-class GitHubIssueSerializer(serializers.ModelSerializer):
+class GitHubIssue(drf.ModelSerializer):
     """A GitHub issue, its current state, and the pull requests closing it."""
 
-    url = serializers.URLField(read_only=True)
+    url = drf.URLField(read_only=True)
     state = GitHubStateField(GITHUB_ISSUE_STATES)
-    closed_by = serializers.SerializerMethodField()
+    closed_by = drf.SerializerMethodField()
 
     class Meta:
         model = GitHubItem
         fields = ["url", "number", "state", "closed_by"]
 
-    @extend_schema_field(GitHubPullRequestSerializer(many=True))
+    @extend_schema_field(GitHubPullRequest(many=True))
     def get_closed_by(self, obj: GitHubItem) -> ReturnList:
         pull_requests = sorted(
             (reference.pull_request for reference in obj.closed_by.all()),
@@ -61,16 +61,16 @@ class GitHubIssueSerializer(serializers.ModelSerializer):
         )
         return cast(
             ReturnList,
-            GitHubPullRequestSerializer(pull_requests, many=True).data,
+            GitHubPullRequest(pull_requests, many=True).data,
         )
 
 
-class IssueSerializer(serializers.ModelSerializer):
+class Issue(drf.ModelSerializer):
     """A Nixpkgs security issue (a group of published suggestions)."""
 
-    title = serializers.SerializerMethodField()
-    github_issue = GitHubIssueSerializer(read_only=True, allow_null=True)
-    suggestions = serializers.SerializerMethodField()
+    title = drf.SerializerMethodField()
+    github_issue = GitHubIssue(read_only=True, allow_null=True)
+    suggestions = drf.SerializerMethodField()
 
     class Meta:
         model = NixpkgsIssue
@@ -91,7 +91,7 @@ class IssueSerializer(serializers.ModelSerializer):
             "status": {"required": True},
         }
 
-    @extend_schema_field(serializers.CharField())
+    @extend_schema_field(drf.CharField())
     def get_title(self, obj: NixpkgsIssue) -> str:
         if obj.title:
             return obj.title
@@ -118,6 +118,8 @@ class IssueSerializer(serializers.ModelSerializer):
         if self.context.get("expand_suggestions"):
             return cast(
                 ReturnList,
-                SuggestionSerializer(suggestions, many=True, context=self.context).data,
+                api.suggestions.serializers.Suggestion(
+                    suggestions, many=True, context=self.context
+                ).data,
             )
         return [s.pk for s in suggestions]

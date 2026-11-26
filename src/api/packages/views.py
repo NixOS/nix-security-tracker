@@ -6,11 +6,7 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from api.packages.serializers import (
-    PackageExistsSerializer,
-    PackageSearchQuerySerializer,
-    PackageSearchResponseSerializer,
-)
+from api.packages import serializers
 from api.throttling import SearchRateThrottle
 from shared.models.nix_evaluation import NixDerivation
 from shared.package_clustering import (
@@ -27,13 +23,13 @@ class PackageExistsView(APIView):
     @extend_schema(
         operation_id="getPackageExists",
         description="Check whether a package with the given attribute name currently exists in Nixpkgs.",
-        responses={200: PackageExistsSerializer},
+        responses={200: serializers.PackageExists},
     )
     def get(self, request: Request, package_name: str) -> Response:
         # FIXME(@florentc): For now the concept of package here still relies on attribute names.
         # This needs to be refactored to rely on the package data model when we wire it the the users globally.
         exists = NixDerivation.objects.filter(attribute=package_name).exists()
-        serializer = PackageExistsSerializer({"exists": exists})
+        serializer = serializers.PackageExists({"exists": exists})
         return Response(serializer.data)
 
 
@@ -54,10 +50,10 @@ class PackageSearchView(APIView):
             OpenApiParameter("q", str, required=True),
             OpenApiParameter("limit", int, required=False),
         ],
-        responses={200: PackageSearchResponseSerializer},
+        responses={200: serializers.PackageSearchResponse},
     )
     def get(self, request: Request) -> Response:
-        params = PackageSearchQuerySerializer(data=request.query_params)
+        params = serializers.PackageSearchQuery(data=request.query_params)
         params.is_valid(raise_exception=True)
         validated: dict[str, Any] = params.validated_data  # type: ignore[assignment]
         query, limit = validated["q"], validated["limit"]
@@ -66,7 +62,7 @@ class PackageSearchView(APIView):
         fuzzy_matches = (
             fuzzy_search_packages(query, limit) if len(prefix_matches) < limit else []
         )
-        serializer = PackageSearchResponseSerializer.from_matches(
+        serializer = serializers.PackageSearchResponse.from_matches(
             prefix_matches, fuzzy_matches, limit
         )
         return Response(serializer.data)

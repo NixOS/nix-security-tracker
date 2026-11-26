@@ -6,7 +6,7 @@ from rest_framework import status
 from rest_framework.reverse import reverse
 from rest_framework.test import APIClient
 
-from api.notifications.views import NotificationType
+from api.notifications.serializers import NotificationType
 from webview.models import Notification
 
 

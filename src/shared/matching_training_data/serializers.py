@@ -15,7 +15,7 @@ import uuid
 from typing import Any, cast
 
 from django.db import transaction
-from rest_framework import serializers
+from rest_framework import serializers as drf
 
 from shared import models
 from shared.evaluation import DerivationKey, derivation_as_key
@@ -90,8 +90,8 @@ def _training_drv_path(*, attribute: str, name: str, system: str) -> str:
     return f"/nix/store/training-{attribute}-{name}-{system}.drv"
 
 
-class AffectedProduct(serializers.ModelSerializer):
-    cpes = serializers.ListField(child=serializers.CharField(), required=False)
+class AffectedProduct(drf.ModelSerializer):
+    cpes = drf.ListField(child=drf.CharField(), required=False)
 
     class Meta:
         model = models.AffectedProduct
@@ -111,12 +111,12 @@ class AffectedProduct(serializers.ModelSerializer):
         }
 
 
-class Container(serializers.Serializer):
+class Container(drf.Serializer):
     """
     Subset of Container fields relevant for training data
     """
 
-    tags = serializers.ListField(child=serializers.CharField(), required=False)
+    tags = drf.ListField(child=drf.CharField(), required=False)
     affected = AffectedProduct(many=True, required=False)
 
     def to_representation(self, instance: models.Container) -> dict[str, Any]:
@@ -138,9 +138,9 @@ class Container(serializers.Serializer):
         }
 
 
-class NixDerivation(serializers.ModelSerializer):
-    known_vulnerabilities = serializers.ListField(
-        child=serializers.CharField(),
+class NixDerivation(drf.ModelSerializer):
+    known_vulnerabilities = drf.ListField(
+        child=drf.CharField(),
         required=False,
     )
 
@@ -160,7 +160,7 @@ class NixDerivation(serializers.ModelSerializer):
         }
 
 
-class DerivationClusterProposalLink(serializers.ModelSerializer):
+class DerivationClusterProposalLink(drf.ModelSerializer):
     derivation = NixDerivation()
 
     class Meta:
@@ -173,8 +173,8 @@ class DerivationClusterProposalLink(serializers.ModelSerializer):
         return cast(dict[str, Any], super().to_representation(instance))
 
 
-class PackageOverlay(serializers.ModelSerializer):
-    type = serializers.ChoiceField(choices=models.PackageOverlay.Type.choices)
+class PackageOverlay(drf.ModelSerializer):
+    type = drf.ChoiceField(choices=models.PackageOverlay.Type.choices)
 
     class Meta:
         model = models.PackageOverlay
@@ -184,27 +184,25 @@ class PackageOverlay(serializers.ModelSerializer):
         return cast(dict[str, Any], super().to_representation(instance))
 
 
-class CVEDerivationClusterProposal(serializers.ModelSerializer):
+class CVEDerivationClusterProposal(drf.ModelSerializer):
     """Versioned matching training-data record (export/import wire format)."""
 
     # Not model fields, must be declared (wire-only version gate + cve.cve_id).
-    schema_version = serializers.IntegerField()
-    cve_id = serializers.CharField()
+    schema_version = drf.IntegerField()
+    cve_id = drf.CharField()
     container = Container()
     derivationclusterproposallink_set = DerivationClusterProposalLink(
         many=True,
         required=False,
     )
     package_overlays = PackageOverlay(many=True, required=False)
-    kept_derivations = serializers.SerializerMethodField()
-    ignored_packages = serializers.SerializerMethodField()
-    comment = serializers.CharField(allow_null=True, allow_blank=True, required=False)
+    kept_derivations = drf.SerializerMethodField()
+    ignored_packages = drf.SerializerMethodField()
+    comment = drf.CharField(allow_null=True, allow_blank=True, required=False)
     # CharField (not ChoiceField): a nullable ChoiceField makes spectacular emit
     # oneOf[Enum, NullEnum], and orval names both the enum and the allOf wrapper
     # ``MatchingTrainingRecordRejectionReason``.
-    rejection_reason = serializers.CharField(
-        allow_null=True, allow_blank=True, required=False
-    )
+    rejection_reason = drf.CharField(allow_null=True, allow_blank=True, required=False)
 
     class Meta:
         model = models.CVEDerivationClusterProposal
@@ -228,7 +226,7 @@ class CVEDerivationClusterProposal(serializers.ModelSerializer):
 
     def validate_schema_version(self, value: int) -> int:
         if value not in COMPATIBLE_SCHEMA_VERSIONS:
-            raise serializers.ValidationError(
+            raise drf.ValidationError(
                 f"Unsupported matching training-data schema_version={value}; "
                 f"expected one of {sorted(COMPATIBLE_SCHEMA_VERSIONS)}"
             )
@@ -239,7 +237,7 @@ class CVEDerivationClusterProposal(serializers.ModelSerializer):
             return None
         valid = set(models.CVEDerivationClusterProposal.RejectionReason.values)
         if value not in valid:
-            raise serializers.ValidationError(
+            raise drf.ValidationError(
                 f"Invalid rejection_reason={value!r}; expected one of {sorted(valid)}"
             )
         return value

@@ -1,23 +1,17 @@
 from drf_spectacular.utils import extend_schema
-from rest_framework import serializers
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-
-class CurrentUserSerializer(serializers.Serializer):
-    username = serializers.CharField()
-    avatar_url = serializers.URLField(allow_null=True)
-    is_admin = serializers.BooleanField()
-    is_committer = serializers.BooleanField()
+from api.me import serializers
 
 
 class CurrentUserView(APIView):
     permission_classes = [IsAuthenticated]
 
     @extend_schema(
-        responses={200: CurrentUserSerializer},
+        responses={200: serializers.CurrentUser},
         description="Returns the currently authenticated user's information.",
     )
     def get(self, request: Request) -> Response:
@@ -38,5 +32,5 @@ class CurrentUserView(APIView):
             "is_committer": iscommitter(user),
         }
 
-        serializer = CurrentUserSerializer(data)
+        serializer = serializers.CurrentUser(data)
         return Response(serializer.data)
