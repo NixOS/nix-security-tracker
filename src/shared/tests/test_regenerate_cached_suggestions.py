@@ -1,9 +1,12 @@
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from io import StringIO
+from typing import Any
 
 import pytest
 from django.core.management import call_command
 
+from shared import cache_suggestions
+from shared.management.commands import regenerate_cached_suggestions
 from shared.models.cached import CachedSuggestions
 from shared.models.cve import Container
 from shared.models.linkage import CVEDerivationClusterProposal
@@ -122,3 +125,35 @@ def test_regenerate_cache_command_purges_all_caches(
     assert CachedSuggestions.objects.filter(
         proposal__in=[accepted_outdated, pending_proposal]
     ).exists()
+
+
+def test_regenerate_cache_comes_back_to_locked_suggestions(
+    make_suggestion: Callable[..., CVEDerivationClusterProposal],
+    make_container: Callable[..., Container],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    A suggestion left out of its chunk because it was locked elsewhere is cached in the end.
+    """
+    locked = make_suggestion()
+    free = make_suggestion(container=make_container(cve_id="CVE-2025-3001"))
+    cache = cache_suggestions.cache_suggestions
+
+    def leave_one_out(
+        suggestions: Sequence[CVEDerivationClusterProposal], **kwargs: Any
+    ) -> list[CVEDerivationClusterProposal]:
+        if len(suggestions) == 1:
+            return cache(suggestions, **kwargs)
+        assert kwargs == {"skip_locked": True}
+        return [
+            *cache([s for s in suggestions if s.pk != locked.pk], **kwargs),
+            *[s for s in suggestions if s.pk == locked.pk],
+        ]
+
+    monkeypatch.setattr(
+        regenerate_cached_suggestions, "cache_suggestions", leave_one_out
+    )
+
+    call_command("regenerate_cached_suggestions", stdout=StringIO())
+
+    assert CachedSuggestions.objects.filter(proposal__in=[locked, free]).count() == 2

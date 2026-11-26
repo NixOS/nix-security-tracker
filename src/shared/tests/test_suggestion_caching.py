@@ -1,9 +1,16 @@
-from collections.abc import Callable
+import threading
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import timedelta
 
 import pytest
+from django.db import DatabaseError, close_old_connections, transaction
 
-from shared.cache_suggestions import cache_suggestion
+from shared.cache_suggestions import (
+    cache_suggestion,
+    cache_suggestions,
+    lock_suggestions,
+)
 from shared.models.cached import CachedSuggestions
 from shared.models.cve import Container
 from shared.models.linkage import (
@@ -382,3 +389,90 @@ def test_cache_adding_a_maintainer_twice_keeps_one_entry(
         str(maintainer.github_id): "active",
         "555": "added",
     }
+
+
+def lockable_elsewhere(suggestion: CVEDerivationClusterProposal) -> bool:
+    outcome: list[bool] = []
+
+    def attempt() -> None:
+        try:
+            with transaction.atomic():
+                list(
+                    CVEDerivationClusterProposal.objects.select_for_update(
+                        nowait=True
+                    ).filter(pk=suggestion.pk)
+                )
+            outcome.append(True)
+        except DatabaseError:
+            outcome.append(False)
+        finally:
+            close_old_connections()
+
+    thread = threading.Thread(target=attempt)
+    thread.start()
+    thread.join()
+    return outcome[0]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_suggestions_are_locked_while_caching(
+    suggestion: CVEDerivationClusterProposal,
+) -> None:
+    """
+    Nobody else can write a suggestion's cache entry while its replacement is being built.
+    """
+    with lock_suggestions([suggestion]):
+        assert not lockable_elsewhere(suggestion)
+
+    assert lockable_elsewhere(suggestion)
+
+
+@contextmanager
+def locked_elsewhere(suggestion: CVEDerivationClusterProposal) -> Iterator[None]:
+    """
+    Hold the row lock of this suggestion in another transaction.
+    """
+    locked = threading.Event()
+    release = threading.Event()
+
+    def hold() -> None:
+        try:
+            with transaction.atomic():
+                list(
+                    CVEDerivationClusterProposal.objects.select_for_update().filter(
+                        pk=suggestion.pk
+                    )
+                )
+                locked.set()
+                release.wait(timeout=30)
+        finally:
+            locked.set()
+            close_old_connections()
+
+    thread = threading.Thread(target=hold)
+    thread.start()
+    locked.wait()
+    try:
+        yield
+    finally:
+        release.set()
+        thread.join()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_caching_leaves_out_suggestions_locked_elsewhere(
+    make_container: Callable[..., Container],
+    make_suggestion: Callable[..., CVEDerivationClusterProposal],
+) -> None:
+    """
+    Caching many suggestions doesn't wait for the ones somebody else is writing to.
+    """
+    busy = make_suggestion(container=make_container(cve_id="CVE-2025-0001"))
+    free = make_suggestion(container=make_container(cve_id="CVE-2025-0002"))
+
+    with locked_elsewhere(busy):
+        left_out = cache_suggestions([busy, free], skip_locked=True)
+
+    assert left_out == [busy]
+    assert CachedSuggestions.objects.filter(proposal=free).exists()
+    assert not CachedSuggestions.objects.filter(proposal=busy).exists()
