@@ -50,14 +50,33 @@ export function referenceRows(
 
 export type PackageEntry = { attribute: string; pkg: SuggestionPackage };
 
-/** Packages added by hand can be deleted rather than ignored, even if the matcher found them too. */
-export function packageRows(packages: SuggestionPackages): ItemRow<PackageEntry>[] {
+/**
+ * Packages added by hand can be deleted rather than ignored, even if the matcher found them too.
+ * Those in no tracked channel have no package data, but are listed like the others.
+ */
+export function packageRows(
+  packages: SuggestionPackages,
+  unavailable: readonly string[],
+): ItemRow<PackageEntry>[] {
+  const empty: SuggestionPackage = {
+    branches: {},
+    derivation_ids: [],
+    maintainer_ids: [],
+    description: null,
+  };
   return sortedRows(
-    Object.entries(packages).map(([attribute, { package: pkg, status, added }]) => ({
-      key: attribute,
-      item: { attribute, pkg },
-      state: added && status === "active" ? "added" : status,
-    })),
+    [
+      ...Object.entries(packages).map(([attribute, { package: pkg, status, added }]) => ({
+        key: attribute,
+        item: { attribute, pkg },
+        state: added && status === "active" ? ("added" as const) : status,
+      })),
+      ...unavailable.map((attribute) => ({
+        key: attribute,
+        item: { attribute, pkg: empty },
+        state: "added" as const,
+      })),
+    ],
     (row) => row.key,
   );
 }
@@ -92,13 +111,14 @@ export type PackageSlot = { group?: PackageGroup; attributes: ItemRow<PackageEnt
  */
 export function packageSlotRows(
   packages: SuggestionPackages,
+  unavailable: readonly string[],
   groups: readonly PackageGroup[],
 ): ItemRow<PackageSlot>[] {
   const groupOf = new Map(
     groups.flatMap((group) => group.attributes.map((a) => [a, group] as const)),
   );
   const slots = new Map<string, PackageSlot>();
-  for (const row of packageRows(packages)) {
+  for (const row of packageRows(packages, unavailable)) {
     const group = groupOf.get(row.item.attribute);
     const key = group ? `package-${group.package_id}` : row.key;
     const slot = slots.get(key) ?? { group, attributes: [] };

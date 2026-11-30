@@ -620,3 +620,31 @@ def test_added_package_found_by_matcher_is_still_listed_as_added(
     data = committer_client.get(url(suggestion_with_packages.pk)).data
     assert data[extra_drv.attribute]["status"] == "active"
     assert added(data) == set()
+
+
+def test_added_package_not_in_any_channel_is_listed_as_unavailable(
+    suggestion_with_packages: CVEDerivationClusterProposal,
+    extra_drv: NixDerivation,
+    committer_client: APIClient,
+) -> None:
+    suggestion_with_packages.add_packages([extra_drv.attribute])
+    # As after a refresh that no longer finds the attribute in any tracked channel.
+    suggestion_with_packages.derivationclusterproposallink_set.manual().delete()
+    cache_suggestion(suggestion_with_packages)
+
+    def detail() -> dict:
+        return committer_client.get(
+            reverse(
+                "cvederivationclusterproposal-detail",
+                kwargs={"pk": suggestion_with_packages.pk},
+            )
+        ).data
+
+    assert extra_drv.attribute not in detail()["packages"]
+    assert detail()["unavailable_packages"] == [extra_drv.attribute]
+
+    response = committer_client.delete(
+        url(suggestion_with_packages.pk) + f"?package_attributes={extra_drv.attribute}"
+    )
+    assert response.status_code == 204
+    assert detail()["unavailable_packages"] == []

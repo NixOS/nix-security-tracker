@@ -38,6 +38,7 @@ export function suggestionSections(
     status,
     affected_products,
     packages,
+    unavailable_packages,
     attribute_package_groups,
     maintainers,
     url_references,
@@ -57,12 +58,14 @@ export function suggestionSections(
       ),
     affected_products.length > 0 &&
       section("affected-products", <AffectedProductsTree affectedProducts={affected_products} />),
-    Object.keys(packages).length > 0 &&
+    // Editors need the section to add packages, even if there are none yet.
+    (editable || Object.keys(packages).length + unavailable_packages.length > 0) &&
       section(
         "packages",
         <CategorizedPackagesList
           suggestionId={id}
           packages={packages}
+          unavailable={unavailable_packages}
           groups={attribute_package_groups}
           editable={editable}
         />,
