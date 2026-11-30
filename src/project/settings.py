@@ -120,7 +120,7 @@ class Settings(BaseSettings):
         )
         EVALUATION_LOGS_DIRECTORY: str = Field(
             description="""
-            Directory for storing per-evaluation `nix-eval-jobs` stderr output.
+            Directory for storing per-evaluation `iets eval-jobs` stderr output.
             """,
             default=str(
                 Path(__file__).resolve().parent.parent.parent
@@ -414,8 +414,8 @@ LOGGING = {
 # Do not go overboard with this, as Nixpkgs evaluation
 # is _very_ expensive.
 # The more cores you have, the more RAM you will consume.
-# TODO(raitobezarius): implement fine-grained tuning on `nix-eval-jobs`.
-MAX_PARALLEL_EVALUATION = 3
+# TODO(raitobezarius): implement fine-grained tuning on `iets eval-jobs`.
+MAX_PARALLEL_EVALUATION = 2
 # This can be tuned for your specific deployment,
 # this is used to wait for an evaluation slot to be available
 # It should be around the average evaluation time on your machine.

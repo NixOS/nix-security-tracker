@@ -57,4 +57,15 @@ in
 
   nix-security-tracker = final.python3-sectracker.pkgs.callPackage ./package.nix { inherit sources; };
   nix-security-tracker-frontend = final.callPackage ./frontend.nix { };
+
+  # Not in Nixpkgs yet, built with upstream's own derivation.
+  iets = final.callPackage "${sources.iets}/nix/iets.nix" {
+    craneLib = import sources.crane { pkgs = final; };
+    sources = final.callPackage "${sources.iets}/nix/sources.nix" { };
+    commonArgs = {
+      pname = "iets";
+      version = final.lib.fileContents "${sources.iets}/VERSION";
+      strictDeps = true;
+    };
+  };
 }

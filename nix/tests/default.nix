@@ -14,6 +14,9 @@ let
       cores = 2;
       diskSize = 4096;
     };
+    # iets reserves a 4 GiB stack for its evaluator thread, more than the
+    # default overcommit heuristic allows in a VM this small.
+    boot.kernel.sysctl."vm.overcommit_memory" = 1;
   };
   channels = with builtins; toFile "channels.json" (toJSON (import ./channels.nix));
   channels-port = toString 8080;
