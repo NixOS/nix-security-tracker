@@ -6,12 +6,6 @@
 }:
 let
   schema = callPackage ./schema.nix { };
-  # The date picker's deferred input sync can write the start date into the end input of a range.
-  # FIXME(@fricklerhandwerk): Drop this once the upstream fix makes it into our dependencies:
-  # https://github.com/chakra-ui/zag/pull/3586
-  patch-dependencies = ''
-    patch -p1 -d node_modules/@zag-js/date-picker < ${./zag-date-picker-stale-input.patch}
-  '';
 in
 buildNpmPackage (finalAttrs: {
   pname = "nix-security-tracker-frontend";
@@ -24,14 +18,13 @@ buildNpmPackage (finalAttrs: {
       fileset = intersection (gitTracked ../.) ../frontend;
     };
 
-  npmDepsHash = "sha256-RtGMocEnP+7mO7ormt06Ki2D467DY+5gp2SG8YEXsEw=";
+  npmDepsHash = "sha256-L00WvX7ivQoDkF+dCbMB1vOyorZxP+PZU3ReqVvnnHQ=";
 
   # Biome is used by the build scripts (lint check before build)
   nativeBuildInputs = [ biome ];
 
   # Generate the Orval API client from the OpenAPI schema before building.
   preBuild = ''
-    ${patch-dependencies}
     cp ${schema} schema.yaml
     npm run generate-api:local
   '';
@@ -56,7 +49,6 @@ buildNpmPackage (finalAttrs: {
     preBuild = "";
     dontBuild = true;
     installPhase = ''
-      ${patch-dependencies}
       mkdir $out
       mv node_modules $out/
       mkdir $out/node_modules/.vite
