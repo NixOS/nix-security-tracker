@@ -1,4 +1,5 @@
 from collections.abc import Callable
+from datetime import timedelta
 from unittest import mock
 
 import pytest
@@ -19,8 +20,10 @@ from shared.models.linkage import (
     ProvenanceFlags,
 )
 from shared.models.nix_evaluation import (
+    NixChannel,
     NixDerivation,
     NixEvaluation,
+    NixpkgsBranch,
 )
 from shared.models.package import Package
 
@@ -339,18 +342,14 @@ def test_suggestion_refresh_skipped_when_transaction_rolls_back(
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
-    "status,in_evaluation,triggered",
+    "status",
     [
-        (CVEDerivationClusterProposal.Status.PENDING, True, True),
-        (CVEDerivationClusterProposal.Status.ACCEPTED, True, True),
-        (CVEDerivationClusterProposal.Status.PUBLISHED, True, False),
-        (CVEDerivationClusterProposal.Status.PENDING, False, False),
+        CVEDerivationClusterProposal.Status.PENDING,
+        CVEDerivationClusterProposal.Status.ACCEPTED,
     ],
 )
 def test_suggestion_with_unlinked_added_package_triggered(
     status: CVEDerivationClusterProposal.Status,
-    in_evaluation: bool,
-    triggered: bool,
     make_evaluation: Callable[..., NixEvaluation],
     make_drv: Callable[..., NixDerivation],
     make_suggestion: Callable[..., CVEDerivationClusterProposal],
@@ -361,36 +360,6 @@ def test_suggestion_with_unlinked_added_package_triggered(
     suggestion = make_suggestion(status=status)
     suggestion.derivationclusterproposallink_set.all().delete()
     new_evaluation = make_evaluation()
-    added = make_drv(
-        pname="added", evaluation=new_evaluation if in_evaluation else make_evaluation()
-    )
-    PackageOverlay.objects.create(
-        suggestion=suggestion,
-        package_attribute=added.attribute,
-        package=make_package(added),
-        type=PackageOverlay.Type.ADDITIONAL,
-    )
-
-    triggered_pks = mock_cluster_after_evaluation_trigger(
-        old=NixEvaluation(state=NixEvaluation.EvaluationState.IN_PROGRESS),
-        new=new_evaluation,
-    )
-
-    assert (suggestion.pk in triggered_pks) == triggered
-
-
-@pytest.mark.django_db(transaction=True)
-def test_suggestion_with_added_package_without_metadata_not_triggered(
-    make_evaluation: Callable[..., NixEvaluation],
-    make_drv: Callable[..., NixDerivation],
-    make_suggestion: Callable[..., CVEDerivationClusterProposal],
-    make_package: Callable[..., Package],
-    mock_cluster_after_evaluation_trigger: Callable[..., list[int]],
-) -> None:
-    """Linking leaves out derivations without metadata, so they can't bring an added package back."""
-    suggestion = make_suggestion()
-    suggestion.derivationclusterproposallink_set.all().delete()
-    new_evaluation = make_evaluation()
     added = make_drv(pname="added", evaluation=new_evaluation)
     PackageOverlay.objects.create(
         suggestion=suggestion,
@@ -398,11 +367,106 @@ def test_suggestion_with_added_package_without_metadata_not_triggered(
         package=make_package(added),
         type=PackageOverlay.Type.ADDITIONAL,
     )
-    NixDerivation.objects.filter(pk=added.pk).update(metadata=None)
 
     triggered_pks = mock_cluster_after_evaluation_trigger(
         old=NixEvaluation(state=NixEvaluation.EvaluationState.IN_PROGRESS),
         new=new_evaluation,
     )
 
-    assert suggestion.pk not in triggered_pks
+    assert suggestion.pk in triggered_pks
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    "state",
+    [
+        NixEvaluation.EvaluationState.WAITING,
+        NixEvaluation.EvaluationState.IN_PROGRESS,
+    ],
+)
+def test_refresh_deferred_while_evaluations_pending(
+    state: NixEvaluation.EvaluationState,
+    evaluation: NixEvaluation,
+    suggestion: CVEDerivationClusterProposal,
+    make_evaluation: Callable[..., NixEvaluation],
+    mock_cluster_after_evaluation_trigger: Callable[..., list[int]],
+) -> None:
+    """The evaluation finishing last refreshes suggestions, so earlier ones don't redo that work."""
+    make_evaluation(state=state)
+
+    pks = mock_cluster_after_evaluation_trigger(
+        old=NixEvaluation(state=NixEvaluation.EvaluationState.IN_PROGRESS),
+        new=evaluation,
+    )
+
+    assert pks == []
+
+
+@pytest.mark.django_db(transaction=True)
+def test_abandoned_evaluation_does_not_defer_refresh(
+    evaluation: NixEvaluation,
+    suggestion: CVEDerivationClusterProposal,
+    make_evaluation: Callable[..., NixEvaluation],
+    mock_cluster_after_evaluation_trigger: Callable[..., list[int]],
+) -> None:
+    make_evaluation(
+        state=NixEvaluation.EvaluationState.WAITING,
+        age=timedelta(hours=25),
+    )
+
+    pks = mock_cluster_after_evaluation_trigger(
+        old=NixEvaluation(state=NixEvaluation.EvaluationState.IN_PROGRESS),
+        new=evaluation,
+    )
+
+    assert pks == [suggestion.pk]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_refresh_covers_suggestions_on_other_branches(
+    make_branch: Callable[..., NixpkgsBranch],
+    make_channel: Callable[..., NixChannel],
+    make_evaluation: Callable[..., NixEvaluation],
+    make_drv: Callable[..., NixDerivation],
+    make_suggestion: Callable[..., CVEDerivationClusterProposal],
+    mock_cluster_after_evaluation_trigger: Callable[..., list[int]],
+) -> None:
+    """A coalesced refresh stands in for evaluations of other branches too."""
+    stable = make_channel(
+        channel_branch="nixos-25.11",
+        release_branch=make_branch("release-25.11"),
+        state=NixChannel.ChannelState.STABLE,
+    )
+    stable_drv = make_drv(pname="foo", evaluation=make_evaluation(channel=stable))
+    suggestion = make_suggestion(drvs={stable_drv: ProvenanceFlags.PACKAGE_NAME_MATCH})
+
+    pks = mock_cluster_after_evaluation_trigger(
+        old=NixEvaluation(state=NixEvaluation.EvaluationState.IN_PROGRESS),
+        new=make_evaluation(),
+    )
+
+    assert pks == [suggestion.pk]
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    "state",
+    [
+        NixEvaluation.EvaluationState.FAILED,
+        NixEvaluation.EvaluationState.CRASHED,
+    ],
+)
+def test_failed_last_evaluation_refreshes(
+    state: NixEvaluation.EvaluationState,
+    evaluation: NixEvaluation,
+    suggestion: CVEDerivationClusterProposal,
+    make_evaluation: Callable[..., NixEvaluation],
+    mock_cluster_after_evaluation_trigger: Callable[..., list[int]],
+) -> None:
+    """A completed evaluation that deferred its refresh doesn't lose it when the last one fails."""
+    pks = mock_cluster_after_evaluation_trigger(
+        old=NixEvaluation(state=NixEvaluation.EvaluationState.IN_PROGRESS),
+        new=make_evaluation(state=state),
+    )
+
+    assert pks == [suggestion.pk]
