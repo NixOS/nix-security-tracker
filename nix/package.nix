@@ -24,7 +24,6 @@
   django-pgpubsub,
   daphne,
   channels,
-  aiofiles,
   sentry-sdk,
   django-pghistory,
   django-pglock,
@@ -77,7 +76,6 @@ buildPythonPackage (finalAttrs: {
     django-pgpubsub
     daphne
     channels
-    aiofiles
     sentry-sdk
     django-pghistory
     django-pglock

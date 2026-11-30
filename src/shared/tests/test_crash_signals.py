@@ -1,17 +1,27 @@
 import asyncio
+import contextlib
+import pathlib
+import shutil
 import signal
-from collections.abc import Callable
+import subprocess
+import sys
+from collections.abc import AsyncIterator, Callable
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from shared.listeners.nix_evaluation import evaluation_entrypoint
+from shared.listeners.nix_evaluation import compressed_log, evaluation_entrypoint
 from shared.models.nix_evaluation import NixEvaluation
 
 
 @pytest.fixture
 def waiting_evaluation(make_evaluation: Callable[..., NixEvaluation]) -> NixEvaluation:
     return make_evaluation(state=NixEvaluation.EvaluationState.WAITING)
+
+
+@contextlib.asynccontextmanager
+async def fake_compressed_log(path: pathlib.Path) -> AsyncIterator[int]:
+    yield 1
 
 
 def _run_entrypoint(evaluation: NixEvaluation, returncode: int) -> None:
@@ -28,22 +38,13 @@ def _run_entrypoint(evaluation: NixEvaluation, returncode: int) -> None:
     mock_repo.update_from_ref = AsyncMock()
     mock_git_repo = MagicMock(return_value=mock_repo)
 
-    mock_file = MagicMock()
-    mock_file.fileno = MagicMock(return_value=1)
-    mock_aiofiles_open = MagicMock()
-    mock_aiofiles_open.__aenter__ = AsyncMock(return_value=mock_file)
-    mock_aiofiles_open.__aexit__ = AsyncMock(return_value=None)
-
     with (
         patch(
             "shared.listeners.nix_evaluation.perform_evaluation",
             AsyncMock(return_value=process),
         ),
         patch("shared.listeners.nix_evaluation.GitRepo", mock_git_repo),
-        patch(
-            "shared.listeners.nix_evaluation.aiofiles.open",
-            return_value=mock_aiofiles_open,
-        ),
+        patch("shared.listeners.nix_evaluation.compressed_log", fake_compressed_log),
     ):
         asyncio.run(evaluation_entrypoint(0.0, evaluation))
 
@@ -101,24 +102,37 @@ def test_already_completed_evaluation_is_not_re_run(
     mock_repo = MagicMock()
     mock_repo.update_from_ref = AsyncMock()
 
-    mock_file = MagicMock()
-    mock_file.fileno = MagicMock(return_value=1)
-    mock_aiofiles_open = MagicMock()
-    mock_aiofiles_open.__aenter__ = AsyncMock(return_value=mock_file)
-    mock_aiofiles_open.__aexit__ = AsyncMock(return_value=None)
-
     with (
         patch("shared.listeners.nix_evaluation.perform_evaluation", perform_mock),
         patch(
             "shared.listeners.nix_evaluation.GitRepo", MagicMock(return_value=mock_repo)
         ),
-        patch(
-            "shared.listeners.nix_evaluation.aiofiles.open",
-            return_value=mock_aiofiles_open,
-        ),
+        patch("shared.listeners.nix_evaluation.compressed_log", fake_compressed_log),
     ):
         asyncio.run(evaluation_entrypoint(0.0, completed))
 
     perform_mock.assert_not_called()
     completed.refresh_from_db()
     assert completed.state == NixEvaluation.EvaluationState.COMPLETED
+
+
+@pytest.mark.skipif(shutil.which("zstd") is None, reason="needs `zstd`")
+def test_compressed_log_round_trip(tmp_path: pathlib.Path) -> None:
+    path = tmp_path / "evaluation.log.zst"
+
+    async def write() -> None:
+        async with compressed_log(path) as fd:
+            process = await asyncio.create_subprocess_exec(
+                sys.executable,
+                "-c",
+                "import sys; sys.stderr.write('warning\\n')",
+                stderr=fd,
+            )
+            await process.wait()
+
+    asyncio.run(write())
+
+    result = subprocess.run(
+        ["zstd", "-dc", str(path)], capture_output=True, check=True, text=True
+    )
+    assert result.stdout == "warning\n"

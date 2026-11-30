@@ -40,6 +40,7 @@ let
 
     runtimeInputs = [
       pkgs.git
+      pkgs.zstd
       pythonEnv
     ];
     runtimeEnv = cfg.env;
@@ -324,6 +325,10 @@ in
       };
     };
 
+    # Evaluation logs are unused, only there for debugging
+    systemd.tmpfiles.settings."10-nix-security-tracker".${cfg.settings.EVALUATION_LOGS_DIRECTORY}.e.age =
+      "30d";
+
     # Catch up on a missed sync right after boot
     systemd.timers.nix-security-tracker-github-teams = {
       timerConfig.Persistent = true;
@@ -336,6 +341,7 @@ in
             pythonEnv
             manage
             pkgs.nix-eval-jobs
+            pkgs.zstd
           ];
           wantedBy = [ "nix-security-tracker.target" ];
           partOf = [ "nix-security-tracker.target" ];
