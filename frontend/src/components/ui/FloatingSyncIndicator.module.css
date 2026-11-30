@@ -1,0 +1,15 @@
+.root {
+  position: fixed;
+  bottom: var(--space-m);
+  left: 50%;
+  translate: -50% 0;
+  padding: var(--space-m);
+  font-size: var(--text-l);
+  border: var(--border-thick) solid var(--gray);
+  transition: opacity 400ms;
+}
+
+.root[data-state="idle"] {
+  opacity: 0;
+  pointer-events: none;
+}
