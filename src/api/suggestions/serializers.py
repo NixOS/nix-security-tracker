@@ -300,6 +300,7 @@ class SuggestionSerializer(serializers.Serializer):
     description = serializers.SerializerMethodField()
     affected_products = serializers.SerializerMethodField()
     packages = serializers.SerializerMethodField()
+    unavailable_packages = serializers.SerializerMethodField()
     # for UI grouping.
     attribute_package_groups = serializers.SerializerMethodField()
     metrics = serializers.SerializerMethodField()
@@ -339,6 +340,15 @@ class SuggestionSerializer(serializers.Serializer):
         return SuggestionStatusPackagesSerializer().to_representation(
             self._payload(obj)["packages"]
         )
+
+    @extend_schema_field(
+        serializers.ListField(
+            child=serializers.CharField(),
+            help_text="Packages added by hand that are currently not in any tracked channel.",
+        )
+    )
+    def get_unavailable_packages(self, obj: CVEDerivationClusterProposal) -> list[str]:
+        return self._payload(obj)["unavailable_packages"]
 
     @extend_schema_field(PackageGroupSerializer(many=True))
     def get_attribute_package_groups(self, obj: CVEDerivationClusterProposal) -> list:

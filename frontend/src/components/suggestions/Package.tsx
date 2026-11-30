@@ -69,6 +69,10 @@ function Attribute({ row, suggestionId, editable }: AttributeProps) {
           description={row.item.pkg.description}
           branches={row.item.pkg.branches}
         />
+        {/* Only added packages can be in no tracked channel: matched ones come from the latest evaluations. */}
+        {row.state === "added" && Object.keys(row.item.pkg.branches).length === 0 && (
+          <p className={`text-gray ${styles.details}`}>Not in any tracked channel</p>
+        )}
       </PackageItemLine>
     </li>
   );

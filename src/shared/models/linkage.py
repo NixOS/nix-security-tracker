@@ -949,6 +949,7 @@ class CVEDerivationClusterProposal(TimeStampMixin):
             linked_derivations,
             maintainer_details,
             suggestion_packages,
+            unavailable_packages,
         )
 
         derivations = linked_derivations(self)
@@ -964,6 +965,9 @@ class CVEDerivationClusterProposal(TimeStampMixin):
             attribute: entry.model_dump(mode="json")
             for attribute, entry in packages.items()
         }
+        self.cached.payload["unavailable_packages"] = unavailable_packages(
+            self, packages
+        )
         self.cached.payload["maintainers"] = {
             str(github_id): entry.model_dump(mode="json")
             for github_id, entry in maintainers.items()

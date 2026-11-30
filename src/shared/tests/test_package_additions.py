@@ -562,3 +562,22 @@ def test_package_feed_with_another_package_ignored(
     events = fetch_status_events_for_package(extra_drv.attribute)
 
     assert {e.suggestion_id for e in events} == {cached_suggestion.pk}
+
+
+def test_unavailable_added_packages_are_cached(
+    cached_suggestion: CVEDerivationClusterProposal,
+    extra_drv: NixDerivation,
+) -> None:
+    cached_suggestion.add_packages([extra_drv.attribute])
+    assert cached_suggestion.cached.payload["unavailable_packages"] == []
+
+    # As after a refresh that no longer finds the attribute in any tracked channel.
+    cached_suggestion.derivationclusterproposallink_set.manual().delete()
+    cache_suggestion(cached_suggestion)
+    cached_suggestion.refresh_from_db()
+    assert cached_suggestion.cached.payload["unavailable_packages"] == [
+        extra_drv.attribute
+    ]
+
+    cached_suggestion.remove_packages([extra_drv.attribute])
+    assert cached_suggestion.cached.payload["unavailable_packages"] == []

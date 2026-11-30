@@ -83,7 +83,10 @@ export function useDeletePackageMutation(suggestionId: number) {
         for (const attr of params.package_attributes) {
           delete packages[attr];
         }
-        return { ...prev, packages };
+        const unavailable_packages = prev.unavailable_packages.filter(
+          (attr) => !params.package_attributes.includes(attr),
+        );
+        return { ...prev, packages, unavailable_packages };
       },
       errorTitle: ({ params }) =>
         `Failed to delete ${params.package_attributes.length > 1 ? "packages" : "package"}`,

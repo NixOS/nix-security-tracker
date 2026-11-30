@@ -125,6 +125,8 @@ class CachedSuggestion(BaseModel):
     affected_products: dict[str, "CachedSuggestion.AffectedProduct"]
     # Keyed by attribute.
     packages: dict[str, StatusPackage]
+    # Attributes of the packages added by hand that are currently in no tracked channel, which have no package data.
+    unavailable_packages: list[str] = []
     attribute_package_groups: list[AttributePackageGroup]
     # NOTE(@fricklerhandwerk): These are converted with `to_dict()` naively, we're not doing anything interesting to them here.
     metrics: list[dict]
@@ -206,6 +208,22 @@ def suggestion_packages(
         channel_structure(version_constraints, derivations),
         # Not `suggestion.package_overlays.all()`, which could return stale prefetched overlays.
         PackageOverlay.objects.filter(suggestion=suggestion),
+    )
+
+
+def unavailable_packages(
+    suggestion: CVEDerivationClusterProposal,
+    packages: Mapping[str, CachedSuggestion.StatusPackage],
+) -> list[str]:
+    """
+    The attributes of the suggestion's packages added by hand that are not among its `packages`, since they are in no tracked channel.
+    """
+    return sorted(
+        PackageOverlay.objects.filter(
+            suggestion=suggestion, type=PackageOverlay.Type.ADDITIONAL
+        )
+        .exclude(package_attribute__in=packages.keys())
+        .values_list("package_attribute", flat=True)
     )
 
 
@@ -347,6 +365,7 @@ def cache_suggestion(suggestion: CVEDerivationClusterProposal) -> None:
         description=description,
         affected_products=affected_products,
         packages=packages,
+        unavailable_packages=unavailable_packages(suggestion, packages),
         attribute_package_groups=grouped_attributes(derivations),
         metrics=[to_dict(m) for m in prefetched_metrics],
         maintainers=categorize_maintainers(
