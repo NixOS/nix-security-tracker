@@ -94,6 +94,8 @@ class CachedSuggestion(BaseModel):
     class StatusPackage(BaseModel):
         package: "CachedSuggestion.Package"
         status: "CachedSuggestion.PackageStatus"
+        # Added by hand, possibly also found by the matcher: the addition can be deleted.
+        added: bool = False
 
     class StatusMaintainer(BaseModel):
         maintainer: "CachedSuggestion.Maintainer"
@@ -142,10 +144,16 @@ def categorize_packages(
     """
     Attach to each package its status according to user-supplied package edits.
     """
+    edits = list(edits)
     ignored = {
         edit.package_attribute
         for edit in edits
         if edit.type == PackageOverlay.Type.IGNORED
+    }
+    added = {
+        edit.package_attribute
+        for edit in edits
+        if edit.type == PackageOverlay.Type.ADDITIONAL
     }
     return {
         attribute: CachedSuggestion.StatusPackage(
@@ -153,9 +161,78 @@ def categorize_packages(
             status=CachedSuggestion.PackageStatus.IGNORED
             if attribute in ignored
             else CachedSuggestion.PackageStatus.ACTIVE,
+            added=attribute in added,
         )
         for attribute, package in packages.items()
     }
+
+
+def linked_derivations(suggestion: CVEDerivationClusterProposal) -> list[NixDerivation]:
+    """
+    The derivations linked to the suggestion, those the matcher found and those users added, ready for caching.
+    """
+    return list(
+        suggestion.derivations.select_related(
+            "metadata",
+            "package_link__package",
+            "parent_evaluation",
+        )
+        .prefetch_related(
+            "parent_evaluation__on_branches",
+            Prefetch(
+                "metadata__maintainers",
+                queryset=NixMaintainer.objects.distinct(),
+                to_attr="prefetched_maintainers",
+            ),
+        )
+        # Oldest first, primary key is tie breaker.
+        # That way the most recent information will end up being displayed.
+        # Sorting in the database is surely faster than conditional update in Python, since there's a low limit of `settings.MAX_MATCHES`
+        .order_by("parent_evaluation__updated_at", "pk")
+    )
+
+
+def suggestion_packages(
+    suggestion: CVEDerivationClusterProposal,
+    version_constraints: list[Version],
+    derivations: list[NixDerivation],
+) -> dict[str, CachedSuggestion.StatusPackage]:
+    """
+    The suggestion's packages from its linked `derivations`, with their status.
+
+    An added package that is in no tracked channel has no links, and is left out.
+    """
+    return categorize_packages(
+        channel_structure(version_constraints, derivations),
+        # Not `suggestion.package_overlays.all()`, which could return stale prefetched overlays.
+        PackageOverlay.objects.filter(suggestion=suggestion),
+    )
+
+
+def maintainer_details(
+    derivations: list[NixDerivation],
+) -> dict[int, CachedSuggestion.Maintainer]:
+    """
+    The details of the maintainers of these derivations, keyed by GitHub ID.
+    """
+    return {
+        m.github_id: CachedSuggestion.Maintainer.model_validate(to_dict(m))
+        for derivation in derivations
+        if derivation.metadata
+        for m in derivation.metadata.prefetched_maintainers
+    }
+
+
+def grouped_attributes(
+    derivations: list[NixDerivation],
+) -> list[CachedSuggestion.AttributePackageGroup]:
+    """
+    The attributes of these derivations, grouped by package.
+    """
+    # Clustering skips derivations another transaction is clustering at the same time.
+    return group_attributes_by_package(
+        [d for d in derivations if hasattr(d, "package_link")]
+    )
 
 
 def to_dict(instance: Any) -> dict[str, Any]:
@@ -253,43 +330,15 @@ def cache_suggestion(suggestion: CVEDerivationClusterProposal) -> None:
     # Most of the time this is a cheap noop, since clustering happens on evaluation and on linkage.
     cluster_packages(suggestion.derivations.filter(package_link__isnull=True))
 
-    derivations = list(
-        suggestion.derivations.select_related(
-            "metadata",
-            "package_link__package",
-            "parent_evaluation",
-        )
-        .prefetch_related(
-            "parent_evaluation__on_branches",
-            Prefetch(
-                "metadata__maintainers",
-                queryset=NixMaintainer.objects.distinct(),
-                to_attr="prefetched_maintainers",
-            ),
-        )
-        # Oldest first, primary key is tie breaker.
-        # That way the most recent information will end up being displayed.
-        # Sorting in the database is surely faster than conditional update in Python, since there's a low limit of `settings.MAX_MATCHES`
-        .order_by("parent_evaluation__updated_at", "pk")
-        .all()
-    )
+    derivations = linked_derivations(suggestion)
 
     prefetched_metrics = Metric.objects.filter(container__cve=suggestion.cve).order_by(
         "-format"
     )
-    packages = categorize_packages(
-        channel_structure(all_versions, derivations),
-        suggestion.package_overlays.all(),
-    )
+    packages = suggestion_packages(suggestion, all_versions, derivations)
     maintainer_overlays = list(
         suggestion.maintainer_overlays.select_related("maintainer").all()
     )
-    maintainer_details = {
-        m.github_id: CachedSuggestion.Maintainer.model_validate(to_dict(m))
-        for derivation in derivations
-        if derivation.metadata
-        for m in derivation.metadata.prefetched_maintainers
-    }
 
     only_relevant_data = CachedSuggestion(
         pk=suggestion.pk,
@@ -298,10 +347,10 @@ def cache_suggestion(suggestion: CVEDerivationClusterProposal) -> None:
         description=description,
         affected_products=affected_products,
         packages=packages,
-        attribute_package_groups=group_attributes_by_package(derivations),
+        attribute_package_groups=grouped_attributes(derivations),
         metrics=[to_dict(m) for m in prefetched_metrics],
         maintainers=categorize_maintainers(
-            packages, maintainer_overlays, maintainer_details
+            packages, maintainer_overlays, maintainer_details(derivations)
         ),
         url_references=categorize_url_references(
             suggestion.references, list(suggestion.reference_url_overlays.all())

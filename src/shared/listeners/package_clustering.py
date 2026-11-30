@@ -7,7 +7,7 @@ from shared.cache_suggestions import cache_suggestion
 from shared.channels import RefreshSuggestion, UpdatedEvaluation
 from shared.listeners.automatic_linkage import refresh_suggestion_derivation_links
 from shared.models import NixDerivation, NixEvaluation
-from shared.models.linkage import CVEDerivationClusterProposal
+from shared.models.linkage import CVEDerivationClusterProposal, PackageOverlay
 from shared.package_clustering import cluster_packages
 
 logger = logging.getLogger(__name__)
@@ -32,17 +32,31 @@ def cluster_after_evaluation(old: NixEvaluation, new: NixEvaluation) -> None:
 
     # Schedule a refresh of derivation links and suggestion caches for every suggestion affected by this evaluation's clustering.
     def _run_after_commit() -> None:
-        suggestion_pks = (
-            CVEDerivationClusterProposal.objects.filter(
-                derivations__parent_evaluation__on_branches__in=new.on_branches.all(),
-                status__in=[
-                    CVEDerivationClusterProposal.Status.PENDING,
-                    CVEDerivationClusterProposal.Status.ACCEPTED,
-                ],
-            )
-            .distinct()
-            .values_list("pk", flat=True)
+        statuses = [
+            CVEDerivationClusterProposal.Status.PENDING,
+            CVEDerivationClusterProposal.Status.ACCEPTED,
+        ]
+        linked = CVEDerivationClusterProposal.objects.filter(
+            derivations__parent_evaluation__on_branches__in=new.on_branches.all(),
+            status__in=statuses,
+        ).values_list("pk", flat=True)
+        # An added package that was in no tracked channel may be back in this evaluation.
+        # There are few added packages, so look them up rather than going through the whole evaluation.
+        additions = PackageOverlay.objects.filter(
+            suggestion__status__in=statuses, type=PackageOverlay.Type.ADDITIONAL
         )
+        back = NixDerivation.objects.filter(
+            parent_evaluation=new,
+            # Like linking, which leaves out derivations without metadata.
+            metadata__isnull=False,
+            attribute__in=list(
+                additions.values_list("package_attribute", flat=True).distinct()
+            ),
+        ).values_list("attribute", flat=True)
+        added = additions.filter(package_attribute__in=list(back)).values_list(
+            "suggestion_id", flat=True
+        )
+        suggestion_pks = sorted(set(linked) | set(added))
 
         for pk in suggestion_pks:
             pgpubsub.notify(RefreshSuggestion, pk=pk)
