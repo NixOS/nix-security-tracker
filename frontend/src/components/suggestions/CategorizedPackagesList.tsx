@@ -1,5 +1,6 @@
 import type { PackageGroup, SuggestionPackages } from "@/api/generated/models";
 import { Package } from "./Package";
+import { PackageAddForm } from "./PackageAddForm";
 import { SuggestionItemCollection } from "./SuggestionItemCollection";
 import { SuggestionSectionHeading } from "./SuggestionSectionHeadings";
 import { ignoredRows, packageSlotRows } from "./suggestionItems";
@@ -28,6 +29,7 @@ export function CategorizedPackagesList({ suggestionId, packages, groups, editab
           showIgnored={showIgnored}
         />
       )}
+      footer={editable && <PackageAddForm suggestionId={suggestionId} />}
     />
   );
 }

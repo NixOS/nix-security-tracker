@@ -1,12 +1,22 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { getListSuggestionsQueryKey, useUpdateSuggestionPackage } from "@/api/generated/endpoints";
+import {
+  getListSuggestionsQueryKey,
+  useAddSuggestionPackage,
+  useDeleteSuggestionPackage,
+  useUpdateSuggestionPackage,
+} from "@/api/generated/endpoints";
 import type {
+  DeleteSuggestionPackageParams,
   PatchedSuggestionPackageUpdate,
   SuggestionMaintainers,
   SuggestionPackages,
 } from "@/api/generated/models";
 import { optimisticSuggestionHandlers, withStatus } from "@/hooks/optimisticSuggestion";
-import { invalidateActivityLog, staleQuietly } from "@/utils/suggestionCache";
+import {
+  invalidateActivityLog,
+  invalidateCachedSuggestion,
+  staleQuietly,
+} from "@/utils/suggestionCache";
 
 type MutationVars = { id: number; data: PatchedSuggestionPackageUpdate };
 
@@ -39,6 +49,50 @@ export function usePackageMutation(suggestionId: number) {
         // The suggestion cache is correct via the optimistic update.
         invalidateActivityLog(queryClient, suggestionId);
         // A package moving in/out of `active` can affect the "with package" list filter.
+        staleQuietly(queryClient, getListSuggestionsQueryKey());
+      },
+    }),
+  });
+}
+
+export function useAddPackageMutation(suggestionId: number) {
+  // No optimistic update: the server checks the attribute exists and computes the package's data.
+  const queryClient = useQueryClient();
+
+  return useAddSuggestionPackage({
+    mutation: {
+      onSuccess: () => {
+        invalidateCachedSuggestion(queryClient, suggestionId);
+        invalidateActivityLog(queryClient, suggestionId);
+        staleQuietly(queryClient, getListSuggestionsQueryKey());
+      },
+    },
+  });
+}
+
+type DeleteMutationVars = { id: number; params: DeleteSuggestionPackageParams };
+
+export function useDeletePackageMutation(suggestionId: number) {
+  const queryClient = useQueryClient();
+
+  return useDeleteSuggestionPackage({
+    mutation: optimisticSuggestionHandlers(queryClient, suggestionId, {
+      patch: (prev, { params }: DeleteMutationVars) => {
+        // Packages the matcher found too stay, which only the server knows.
+        const packages = { ...prev.packages };
+        for (const attr of params.package_attributes) {
+          delete packages[attr];
+        }
+        return { ...prev, packages };
+      },
+      errorTitle: ({ params }) =>
+        `Failed to delete ${params.package_attributes.length > 1 ? "packages" : "package"}`,
+      conflictTitle: ({ params }) =>
+        `${params.package_attributes.length > 1 ? "Packages" : "Package"} already deleted`,
+      onSuccess: () => {
+        // The maintainers of the deleted package go away too, which only the server knows.
+        invalidateCachedSuggestion(queryClient, suggestionId);
+        invalidateActivityLog(queryClient, suggestionId);
         staleQuietly(queryClient, getListSuggestionsQueryKey());
       },
     }),

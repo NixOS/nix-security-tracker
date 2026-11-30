@@ -50,12 +50,13 @@ export function referenceRows(
 
 export type PackageEntry = { attribute: string; pkg: SuggestionPackage };
 
+/** Packages added by hand can be deleted rather than ignored, even if the matcher found them too. */
 export function packageRows(packages: SuggestionPackages): ItemRow<PackageEntry>[] {
   return sortedRows(
-    Object.entries(packages).map(([attribute, { package: pkg, status }]) => ({
+    Object.entries(packages).map(([attribute, { package: pkg, status, added }]) => ({
       key: attribute,
       item: { attribute, pkg },
-      state: status,
+      state: added && status === "active" ? "added" : status,
     })),
     (row) => row.key,
   );
