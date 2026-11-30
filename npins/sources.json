@@ -70,20 +70,17 @@
       "hash": "sha256-UhusNAZbyt7fJV/DhFUK4FKOmnTpG0R15YO2r+nDnMc="
     },
     "iets": {
-      "type": "GitRelease",
+      "type": "Git",
       "repository": {
         "type": "GitHub",
         "owner": "numtide",
         "repo": "iets"
       },
-      "pre_releases": false,
-      "version_upper_bound": null,
-      "release_prefix": null,
+      "branch": "main",
       "submodules": false,
-      "version": "v0.2.0",
-      "revision": "a2cc10ccbee132020aa4b1d89925112874f6322c",
-      "url": "https://api.github.com/repos/numtide/iets/tarball/refs/tags/v0.2.0",
-      "hash": "sha256-pS3qxBzpP7v0Q0Pbip8HHDCPUzaibbHPw8L+RIvH0Fs="
+      "revision": "140a202946e2289a1dda83b1320a2644d5c5b26a",
+      "url": "https://github.com/numtide/iets/archive/140a202946e2289a1dda83b1320a2644d5c5b26a.tar.gz",
+      "hash": "sha256-yThQVgha7U5iczFPuRREUESCCmCQhBFx5FEmw2Twimk="
     },
     "infra": {
       "type": "Git",
