@@ -40,10 +40,10 @@ def test_issue_detail_own_suggestions_toggle_switches_view(
     suggestion = issue.suggestions.first()
     page.goto(live_server.url + ISSUE_DETAIL + f"/{issue.code}")
     page.get_by_test_id(f"issue-{issue.code}-suggestions-view-toggle").get_by_role(
-        "button", name="Tabs"
+        "button", name="Collapsed"
     ).click()
 
-    expect(page.get_by_test_id(f"suggestion-{suggestion.pk}-tabs")).to_be_visible()
+    expect(page.get_by_test_id(f"suggestion-{suggestion.pk}-collapsed")).to_be_visible()
 
 
 def test_issue_list_defaults_to_collapsed_with_no_suggestions_shown(
