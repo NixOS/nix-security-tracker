@@ -41,7 +41,7 @@ async def perform_evaluation(
     limit: int = 16 * 1024 * 1024,
 ) -> asyncio.subprocess.Process:
     """
-    This will run `nix-eval-jobs` on the working tree as a nixpkgs
+    This will run `iets eval-jobs` on the working tree as a nixpkgs
     input and collect all Hydra jobs, including insecure ones.
 
     `limit` is the stream reader buffer limit.
@@ -56,10 +56,17 @@ async def perform_evaluation(
     nixpkgs_config = "{ config = { allowUnfree = true; inHydra = false; allowInsecurePredicate = (_: true); scrubJobs = false; }; };"
     evaluation_wrapper = f"(import <nixpkgs/pkgs/top-level/release.nix> {{ nixpkgsArgs = {nixpkgs_config} }})"
     arguments = [
+        "eval-jobs",
+        # iets evaluates purely by default, `release.nix` needs `builtins.currentSystem`.
+        "--impure",
         "--force-recurse",
         "--meta",
-        "--repair",
         "--quiet",
+        # Several evaluations run in parallel and share the machine with the database.
+        "--workers",
+        "1",
+        "--max-memory-size",
+        "4096",
         "--no-instantiate",
         "--expr",
         evaluation_wrapper,
@@ -67,7 +74,7 @@ async def perform_evaluation(
         f"nixpkgs={working_tree}",
     ]
     return await asyncio.create_subprocess_exec(
-        "nix-eval-jobs",
+        "iets",
         *arguments,
         limit=limit,
         stdout=asyncio.subprocess.PIPE,
@@ -80,7 +87,7 @@ async def running_evaluation(
     working_tree: pathlib.Path, evaluation_log_fd: int
 ) -> AsyncIterator[asyncio.subprocess.Process]:
     """
-    Run `nix-eval-jobs` for the duration of the block.
+    Run `iets eval-jobs` for the duration of the block.
 
     If the block exits while the process is still running (e.g. because
     ingestion raised), kill it, so it doesn't outlive its working tree.
@@ -280,15 +287,15 @@ async def evaluation_entrypoint(
                         evaluation, [line.decode("utf8") for line in lines]
                     )
                     count += len(lines)
-                # Wait for `nix-eval-jobs` to exit, at this point,
+                # Wait for `iets eval-jobs` to exit, at this point,
                 # It should be fairly quick because EOF has been reached.
                 rc = await eval_process.wait()
                 elapsed = time.time() - start
                 if rc in CRASH_SIGNALS:
-                    raise RuntimeError("`nix-eval-jobs` crashed!")
+                    raise RuntimeError("`iets eval-jobs` crashed!")
                 elif rc != 0:
                     logger.error(
-                        "`nix-eval-jobs` failed to evaluate (non-zero exit status), check the evaluation logs"
+                        "`iets eval-jobs` failed to evaluate (non-zero exit status), check the evaluation logs"
                     )
                     await NixEvaluation.objects.filter(id=evaluation.pk).aupdate(
                         state=NixEvaluation.EvaluationState.FAILED,
@@ -311,7 +318,7 @@ async def evaluation_entrypoint(
     except Exception as e:
         elapsed = time.time() - start
         logger.exception(
-            "Failed to run the `nix-eval-job` on revision '%s', marking job as crashed...",
+            "Failed to run `iets eval-jobs` on revision '%s', marking job as crashed...",
             evaluation.commit_sha1,
         )
         await NixEvaluation.objects.filter(id=evaluation.pk).aupdate(

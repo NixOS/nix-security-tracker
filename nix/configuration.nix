@@ -335,7 +335,7 @@ in
           path = [
             pythonEnv
             manage
-            pkgs.nix-eval-jobs
+            pkgs.iets
           ];
           wantedBy = [ "nix-security-tracker.target" ];
           partOf = [ "nix-security-tracker.target" ];

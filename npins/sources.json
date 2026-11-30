@@ -13,6 +13,22 @@
       "url": "https://github.com/ryantm/agenix/archive/60b6a60f2503f93d131b74c2f7f8600dc6ffbb28.tar.gz",
       "hash": "sha256-yPlK2RCDORlzdflKxIudPZ1fspEGTvHxrdUl54R1mOk="
     },
+    "crane": {
+      "type": "GitRelease",
+      "repository": {
+        "type": "GitHub",
+        "owner": "ipetkov",
+        "repo": "crane"
+      },
+      "pre_releases": false,
+      "version_upper_bound": null,
+      "release_prefix": null,
+      "submodules": false,
+      "version": "v0.24.0",
+      "revision": "32daa78aa882b7a43c508d1d5a5ad18a7968d731",
+      "url": "https://api.github.com/repos/ipetkov/crane/tarball/refs/tags/v0.24.0",
+      "hash": "sha256-lWhBbBvC05/xwivKBBiM2YNizpmgqCgyOIzomvRuwxs="
+    },
     "cve-logo": {
       "type": "Url",
       "url": "https://www.cve.org/Resources/Media/LogoGuidelines/cveLogo.svg",
@@ -52,6 +68,22 @@
       "url": "https://grafana.com/api/dashboards/9628/revisions/latest/download",
       "unpack": false,
       "hash": "sha256-UhusNAZbyt7fJV/DhFUK4FKOmnTpG0R15YO2r+nDnMc="
+    },
+    "iets": {
+      "type": "GitRelease",
+      "repository": {
+        "type": "GitHub",
+        "owner": "numtide",
+        "repo": "iets"
+      },
+      "pre_releases": false,
+      "version_upper_bound": null,
+      "release_prefix": null,
+      "submodules": false,
+      "version": "v0.2.0",
+      "revision": "a2cc10ccbee132020aa4b1d89925112874f6322c",
+      "url": "https://api.github.com/repos/numtide/iets/tarball/refs/tags/v0.2.0",
+      "hash": "sha256-pS3qxBzpP7v0Q0Pbip8HHDCPUzaibbHPw8L+RIvH0Fs="
     },
     "infra": {
       "type": "Git",
