@@ -485,27 +485,6 @@ in
             '';
           };
 
-          # FIXME(@fricklerhandwerk): This only needs to run once, since new suggestions get the data automatically.
-          # Remove before the next deployment to production.
-          nix-security-tracker-backfill-package-links = {
-            description = "Web security tracker - backfill package links for existing proposals";
-            after = [
-              "network.target"
-              "postgresql.service"
-              "nix-security-tracker-migrations.service"
-              "nix-security-tracker-caching.service"
-            ];
-            requires = [
-              "postgresql.service"
-              "nix-security-tracker-migrations.service"
-            ];
-
-            serviceConfig.Type = "oneshot";
-            script = ''
-              ${manage.name} backfill_proposal_package_links
-            '';
-          };
-
           nix-security-tracker-worker = {
             description = "Web security tracker - background job processor";
             requiredBy = [ "nix-security-tracker-workers.target" ];
