@@ -1,0 +1,69 @@
+from rest_framework import serializers
+
+from api.suggestions.serializers import PackageGroupSerializer
+from shared.models.package import Package
+
+
+class PackageExistsSerializer(serializers.Serializer):
+    exists = serializers.BooleanField(
+        help_text="Whether a package with this attribute name currently exists in Nixpkgs."
+    )
+
+
+class PackageSearchQuerySerializer(serializers.Serializer):
+    q = serializers.CharField(
+        min_length=2,
+        max_length=255,
+        trim_whitespace=True,
+        help_text="Attribute path or package name to search for. Matching is fuzzy.",
+    )
+    limit = serializers.IntegerField(
+        min_value=1,
+        max_value=50,
+        default=20,
+        help_text="Maximum number of package groups to return.",
+    )
+
+
+class PackageSearchAttributeSerializer(serializers.Serializer):
+    homepage = serializers.URLField(allow_null=True)
+    description = serializers.CharField(allow_null=True)
+
+
+class PackageSearchResponseSerializer(serializers.Serializer):
+    """Mirrors the `packages` / `attribute_package_groups` pair returned for suggestions."""
+
+    packages = serializers.DictField(
+        child=PackageSearchAttributeSerializer(),
+        help_text="Matching attributes keyed by attribute path, best match first.",
+    )
+    attribute_package_groups = PackageGroupSerializer(
+        many=True, help_text="Packages the attributes belong to, best match first."
+    )
+
+    @classmethod
+    def from_packages(
+        cls, packages: list[Package]
+    ) -> "PackageSearchResponseSerializer":
+        return cls(
+            {
+                "packages": {
+                    attrpath.attrpath: {
+                        "homepage": package.homepage,
+                        "description": package.description,
+                    }
+                    for package in packages
+                    for attrpath in package.ranked_attrpaths
+                },
+                "attribute_package_groups": [
+                    {
+                        "package_id": package.pk,
+                        "name": package.name,
+                        "homepage": package.homepage,
+                        "description": package.description,
+                        "attributes": [a.attrpath for a in package.ranked_attrpaths],
+                    }
+                    for package in packages
+                ],
+            }
+        )

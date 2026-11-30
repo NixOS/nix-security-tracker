@@ -5,8 +5,10 @@ from itertools import groupby
 
 import pglock
 from django.conf import settings
-from django.db import transaction
-from django.db.models import Exists, OuterRef, QuerySet
+from django.contrib.postgres.search import TrigramWordSimilarity
+from django.db import connection, transaction
+from django.db.models import Exists, Max, OuterRef, Prefetch, Q, QuerySet
+from django.db.models.functions import Greatest
 
 from shared.models.nix_evaluation import (
     NixDerivation,
@@ -270,3 +272,43 @@ def package_from_attrs(drvs: list[dict]) -> dict[str, Package]:
             attrpath__in=[drv.attribute for drv in drvs]
         ).select_related("package")
     }
+
+
+# Postgres defaults to 0.6, which misses single-letter typos in short names
+# (e.g. "reqests" vs "requests" scores 0.55).
+WORD_SIMILARITY_THRESHOLD = 0.5
+
+
+def search_packages(query: str, limit: int) -> list[Package]:
+    """
+    Fuzzy-search packages by attribute path or package name using trigram word similarity.
+    Each package is returned once with all its attribute paths, best matches first.
+    """
+    with transaction.atomic(), connection.cursor() as cursor:
+        # `SET LOCAL` scopes the threshold used by the `%>` operator to this transaction.
+        cursor.execute(
+            "SELECT set_config('pg_trgm.word_similarity_threshold', %s, true)",
+            [str(WORD_SIMILARITY_THRESHOLD)],
+        )
+        return list(
+            Package.objects.filter(
+                Q(name__trigram_word_similar=query)
+                | Q(attrpaths__attrpath__trigram_word_similar=query)
+            )
+            .annotate(
+                rank=Greatest(
+                    TrigramWordSimilarity(query, "name"),
+                    Max(TrigramWordSimilarity(query, "attrpaths__attrpath")),
+                )
+            )
+            .order_by("-rank", "name", "pk")
+            .prefetch_related(
+                Prefetch(
+                    "attrpaths",
+                    queryset=PackageAttrpath.objects.annotate(
+                        similarity=TrigramWordSimilarity(query, "attrpath")
+                    ).order_by("-similarity", "attrpath"),
+                    to_attr="ranked_attrpaths",
+                )
+            )[:limit]
+        )
