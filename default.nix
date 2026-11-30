@@ -116,6 +116,7 @@ rec {
       package.pythonEnv
       pkgs.nodejs
       pkgs.npins
+      pkgs.zstd
       (import sources.agenix { inherit pkgs; }).agenix
       format
     ]
