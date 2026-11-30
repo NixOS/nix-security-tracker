@@ -415,7 +415,7 @@ LOGGING = {
 # is _very_ expensive.
 # The more cores you have, the more RAM you will consume.
 # TODO(raitobezarius): implement fine-grained tuning on `iets eval-jobs`.
-MAX_PARALLEL_EVALUATION = 3
+MAX_PARALLEL_EVALUATION = 2
 # This can be tuned for your specific deployment,
 # this is used to wait for an evaluation slot to be available
 # It should be around the average evaluation time on your machine.
