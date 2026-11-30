@@ -31,6 +31,7 @@
  * .btn-green - Green button variant
  * .btn-gray - Gray button variant
  * .btn-red - Red button variant
+ * .btn-yellow - Yellow button variant, for nudges
  *
  * Usage: Combine .btn with one of the color variants
  * Example: <button class="btn btn-green">Publish</button>
@@ -86,6 +87,12 @@
   background-color: var(--red);
   outline-color: var(--red);
   color: white;
+}
+
+.btn-yellow {
+  background-color: var(--faint-yellow);
+  outline-color: var(--faint-yellow);
+  color: inherit;
 }
 
 .btn-plain {

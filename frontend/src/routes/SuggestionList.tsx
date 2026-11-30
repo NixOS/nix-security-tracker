@@ -1,4 +1,4 @@
-import { EyeIcon } from "lucide-preact";
+import { EyeIcon, RotateCwIcon } from "lucide-preact";
 import { useListSuggestions } from "@/api/generated/endpoints";
 import type { Suggestion as SuggestionType } from "@/api/generated/models";
 import { IssueDraftPanel } from "@/components/suggestions/IssueDraftPanel";
@@ -59,7 +59,7 @@ export function SuggestionList() {
     DEFAULT_SUGGESTION_VIEW_MODE,
   );
 
-  const { data, isLoading, isError, error } = useListSuggestions({
+  const { data, isLoading, isError, error, refetch } = useListSuggestions({
     page,
     status: filters.statuses.length > 0 ? filters.statuses : undefined,
     in_issue_draft: filters.inIssueDraft || undefined,
@@ -141,12 +141,24 @@ export function SuggestionList() {
               })}
             </div>
           )}
-          <Pagination
-            page={page}
-            count={data.count}
-            pageSize={PAGE_SIZE}
-            onPageChange={handlePageChange}
-          />
+          <div className="column gap-small centered">
+            {/* NOTE(@florentc): Suggestions edited out of the filters shift the next pages.
+                We nudge the user to reload this one first.
+                The last page has no next page to pull suggestions from, and may even no longer exist. */}
+            {page < Math.ceil(data.count / PAGE_SIZE) &&
+              data.results.some((s) => !suggestionMatchesFilters(s, filters)) && (
+                <button type="button" className="btn btn-yellow" onClick={() => refetch()}>
+                  <InlineIcon icon={RotateCwIcon} />
+                  Reload this page, there may be new suggestions on it
+                </button>
+              )}
+            <Pagination
+              page={page}
+              count={data.count}
+              pageSize={PAGE_SIZE}
+              onPageChange={handlePageChange}
+            />
+          </div>
         </>
       )}
     </div>
