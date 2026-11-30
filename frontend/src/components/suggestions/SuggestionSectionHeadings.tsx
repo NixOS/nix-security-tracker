@@ -3,7 +3,7 @@ import { InlineIcon } from "@/components/ui/InlineIcon";
 
 export type SuggestionSectionId = "references" | "affected-products" | "packages" | "maintainers";
 
-export const SUGGESTION_SECTION_HEADINGS: Record<
+const SUGGESTION_SECTION_HEADINGS: Record<
   SuggestionSectionId,
   { label: string; icon: LucideIcon }
 > = {

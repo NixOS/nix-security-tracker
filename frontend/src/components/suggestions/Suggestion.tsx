@@ -17,7 +17,6 @@ import { SeverityBadge } from "./SeverityBadge";
 import { SuggestionCompactBody } from "./SuggestionCompactBody";
 import { SuggestionDetailedBody } from "./SuggestionDetailedBody";
 import { SuggestionStatus } from "./SuggestionStatus";
-import { SuggestionTabsBody } from "./SuggestionTabsBody";
 import { SuggestionViewToggle } from "./SuggestionViewToggle";
 import { suggestionStatusIcon } from "./suggestionStatusIcon";
 
@@ -132,10 +131,6 @@ export function Suggestion({
 
         {viewMode === "compact" && (
           <SuggestionCompactBody suggestion={suggestion} userCanEdit={userCanEdit} />
-        )}
-
-        {viewMode === "tabs" && (
-          <SuggestionTabsBody suggestion={suggestion} userCanEdit={userCanEdit} />
         )}
 
         {viewMode === "detailed" && (

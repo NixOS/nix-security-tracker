@@ -4,9 +4,8 @@
  * - `detailed`: all sections expanded
  * - `compact`: no "matching packages" nor "maintainers", compact presentation
  * - `collapsed`: only status icon, CVE id, and title
- * - `tabs`: all sections, each in a given tab
  */
-export type SuggestionViewMode = "detailed" | "collapsed" | "compact" | "tabs";
+export type SuggestionViewMode = "detailed" | "collapsed" | "compact";
 
 export const DEFAULT_SUGGESTION_VIEW_MODE: SuggestionViewMode = "detailed";
 
@@ -14,7 +13,6 @@ export const SUGGESTION_VIEW_MODES: readonly SuggestionViewMode[] = [
   "detailed",
   "collapsed",
   "compact",
-  "tabs",
 ];
 
 /**

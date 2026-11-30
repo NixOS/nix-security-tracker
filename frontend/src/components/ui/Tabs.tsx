@@ -15,17 +15,16 @@ type TabsProps = {
   value: string;
   onValueChange: (value: string) => void;
   tabs: Tab[];
-  compact?: boolean;
   lazyMount?: boolean;
 };
 
-export function Tabs({ value, onValueChange, tabs, lazyMount, compact = false }: TabsProps) {
+export function Tabs({ value, onValueChange, tabs, lazyMount }: TabsProps) {
   return (
     <TabsRoot
       value={value}
       onValueChange={({ value }) => onValueChange(value)}
       lazyMount={lazyMount}
-      className={`column ${compact ? "gap" : "gap-big"}`}
+      className="column gap-big"
     >
       <TabList className={`row ${styles.tabList}`}>
         {tabs.map((tab) => (
