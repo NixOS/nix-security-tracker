@@ -53,14 +53,6 @@ Every time, a delta CVE archive is ingested, new CveRecord models are inserted.
 
 As soon as one new CveRecord model is inserted, it's immediately run through the matching algorithm for the current channels and new matchings can occur or not.
 
-### Manually run a matching
-
-For a day range (the last 30 days, last 90 days, last 365 days), you can rerun the matching algorithm manually:
-
-```
-manage propose_cve_links $day_range # e.g. 95 for last 95 days.
-```
-
 ### Debug linkage decisions
 
 Linkage decisions are logged, as long as these logs are preserved, we can review why a link was made or not.
