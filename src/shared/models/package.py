@@ -33,6 +33,11 @@ class Package(models.Model):
         ]
         indexes = [
             GinIndex(fields=["search_vector"]),
+            GinIndex(
+                name="package_name_trgm_idx",
+                fields=["name"],
+                opclasses=["gin_trgm_ops"],
+            ),
         ]
         triggers = [
             UpdateSearchVector(
@@ -59,6 +64,15 @@ class PackageAttrpath(models.Model):
     attrpath = models.CharField(max_length=255, unique=True)
 
     objects = PackageAttrpathQuerySet.as_manager()
+
+    class Meta:  # type: ignore[override]
+        indexes = [
+            GinIndex(
+                name="packageattrpath_trgm_idx",
+                fields=["attrpath"],
+                opclasses=["gin_trgm_ops"],
+            ),
+        ]
 
 
 class PackageDerivation(models.Model):
