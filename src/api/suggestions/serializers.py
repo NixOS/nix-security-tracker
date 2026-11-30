@@ -70,6 +70,26 @@ class SuggestionPackageUpdateSerializer(serializers.Serializer):
     )
 
 
+class SuggestionPackageAddSerializer(serializers.Serializer):
+    """Request body for manually adding packages that the matcher did not find."""
+
+    package_attributes = serializers.ListField(
+        child=serializers.CharField(max_length=255),
+        allow_empty=False,
+        help_text="Attribute names to add in one go.",
+    )
+
+
+class SuggestionPackageDeleteSerializer(serializers.Serializer):
+    """Query parameters for deleting manually added packages."""
+
+    package_attributes = serializers.ListField(
+        child=serializers.CharField(max_length=255),
+        allow_empty=False,
+        help_text="Attribute names of the manually added packages to delete.",
+    )
+
+
 class SuggestionCommentSerializer(serializers.Serializer):
     """Serializer for reading or updating a suggestion comment."""
 
@@ -171,6 +191,9 @@ class SuggestionStatusPackageSerializer(serializers.Serializer):
     package = SuggestionPackageSerializer()
     status = serializers.ChoiceField(
         choices=[status.value for status in CachedSuggestion.PackageStatus]
+    )
+    added = serializers.BooleanField(
+        help_text="Added by hand rather than found by the matcher. Such packages can be deleted, but not ignored."
     )
 
 

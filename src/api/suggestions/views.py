@@ -40,6 +40,8 @@ from api.suggestions.serializers import (
     SuggestionMaintainerAddSerializer,
     SuggestionMaintainerDeleteSerializer,
     SuggestionMaintainerUpdateSerializer,
+    SuggestionPackageAddSerializer,
+    SuggestionPackageDeleteSerializer,
     SuggestionPackageUpdateSerializer,
     SuggestionReferenceUpdateSerializer,
     SuggestionSerializer,
@@ -769,7 +771,7 @@ class SuggestionViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericView
     @extend_schema(
         methods=["get"],
         operation_id="getSuggestionPackages",
-        description="Get the packages of a suggestion, keyed by attribute, with their status (active, ignored).",
+        description="Get the packages of a suggestion, keyed by attribute, with their status (active, ignored) and whether they were added by hand.",
         responses={
             200: SuggestionStatusPackagesSerializer(),
             404: ErrorDetailSerializer,
@@ -790,9 +792,49 @@ class SuggestionViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericView
             404: ErrorDetailSerializer,
         },
     )
+    @extend_schema(
+        methods=["post"],
+        operation_id="addSuggestionPackage",
+        description=(
+            "Manually add packages that the matcher did not find. "
+            "Fails if any of the packages is unknown, already part of the suggestion, or already added."
+        ),
+        request=SuggestionPackageAddSerializer,
+        responses={
+            204: None,
+            400: ErrorDetailSerializer,
+            403: ErrorDetailSerializer,
+            404: ErrorDetailSerializer,
+        },
+    )
+    @extend_schema(
+        methods=["delete"],
+        operation_id="deleteSuggestionPackage",
+        description=(
+            "Delete manually added packages. "
+            "Fails if any of the packages was not added manually."
+        ),
+        # NOTE: Passed as query parameter for the same reason as `deleteSuggestionMaintainer`.
+        parameters=[
+            OpenApiParameter(
+                name="package_attributes",
+                type={"type": "array", "items": {"type": "string"}},
+                location=OpenApiParameter.QUERY,
+                required=True,
+                explode=True,
+                description="Attribute names of the manually added packages to delete. Repeat the parameter for each package.",
+            ),
+        ],
+        responses={
+            204: None,
+            400: ErrorDetailSerializer,
+            403: ErrorDetailSerializer,
+            404: ErrorDetailSerializer,
+        },
+    )
     @action(
         detail=True,
-        methods=["get", "patch"],
+        methods=["get", "patch", "post", "delete"],
         url_path="packages",
         serializer_class=SuggestionPackageUpdateSerializer,
     )
@@ -818,6 +860,28 @@ class SuggestionViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericView
                     instance.restore_packages(
                         serializer.validated_data["package_attributes"]
                     )
+            except ValidationError as e:
+                raise DRFValidationError(e.message_dict)
+            return Response(status=204)
+        elif request.method == "POST":
+            serializer = SuggestionPackageAddSerializer(data=request.data)
+            serializer.is_valid(raise_exception=True)
+            instance = self.get_object()
+            instance.ensure_fresh_cache()
+            try:
+                instance.add_packages(serializer.validated_data["package_attributes"])
+            except ValidationError as e:
+                raise DRFValidationError(e.message_dict)
+            return Response(status=204)
+        elif request.method == "DELETE":
+            serializer = SuggestionPackageDeleteSerializer(data=request.query_params)
+            serializer.is_valid(raise_exception=True)
+            instance = self.get_object()
+            instance.ensure_fresh_cache()
+            try:
+                instance.remove_packages(
+                    serializer.validated_data["package_attributes"]
+                )
             except ValidationError as e:
                 raise DRFValidationError(e.message_dict)
             return Response(status=204)
