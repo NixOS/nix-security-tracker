@@ -277,7 +277,6 @@ def test_closing_pull_request_is_tracked(
     assert GitHubItem.objects.filter(number=2).exists()
 
 
-@pytest.mark.xfail(strict=True, reason="Not implemented")
 def test_closing_pull_request_is_tracked_regardless_of_owner_case(
     issue: NixpkgsIssue, fake_github: FakeGitHub
 ) -> None:

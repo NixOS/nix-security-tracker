@@ -90,7 +90,8 @@ def sync_github_events(github: Github) -> None:
                     closing_pull_requests = [
                         (closing_pr, list(closing_pr.events()))
                         for closing_pr in issue.closing_pull_requests()
-                        if closing_pr.repository == f"{owner}/{name}"
+                        if (closing_pr.repository or "").lower()
+                        == f"{owner}/{name}".lower()
                     ]
                 except TruncatedError as e:
                     message = f"Query result has more items than could be fetched in one page: {e.what} of {owner}/{name}#{e.number}"
