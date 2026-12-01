@@ -9,9 +9,11 @@ from rest_framework import status
 from rest_framework.test import APIClient
 from rest_framework.views import APIView
 
-from api.throttling import APIRateThrottle
+from api.packages.views import PackageSearchView
+from api.throttling import APIRateThrottle, SearchRateThrottle
 
 PROBE_URL = "/api/v1/server-info"
+SEARCH_URL = "/api/v1/packages/search?q=curl"
 
 
 @pytest.fixture(autouse=True)
@@ -21,6 +23,7 @@ def enable_api_throttling(monkeypatch: pytest.MonkeyPatch) -> None:
         "throttle_classes",
         [APIRateThrottle],
     )
+    monkeypatch.setattr(PackageSearchView, "throttle_classes", [SearchRateThrottle])
 
 
 @pytest.fixture(autouse=True)
@@ -77,3 +80,32 @@ def test_token_and_session_requests_use_independent_buckets(
         session_client.get(PROBE_URL).status_code == status.HTTP_429_TOO_MANY_REQUESTS
     )
     assert token_client.get(PROBE_URL).status_code == status.HTTP_429_TOO_MANY_REQUESTS
+
+
+@pytest.mark.django_db
+@override_settings(API_SEARCH_THROTTLE_ANONYMOUS="1/min")
+def test_anonymous_search_requests_are_throttled() -> None:
+    client = APIClient()
+    assert client.get(SEARCH_URL).status_code == status.HTTP_200_OK
+    assert client.get(SEARCH_URL).status_code == status.HTTP_429_TOO_MANY_REQUESTS
+
+
+@pytest.mark.django_db
+@override_settings(API_SEARCH_THROTTLE_AUTHENTICATED="1/min")
+def test_authenticated_search_requests_are_throttled(user: User) -> None:
+    client = APIClient()
+    client.force_login(user)
+    assert client.get(SEARCH_URL).status_code == status.HTTP_200_OK
+    assert client.get(SEARCH_URL).status_code == status.HTTP_429_TOO_MANY_REQUESTS
+
+
+@pytest.mark.django_db
+@override_settings(
+    API_THROTTLE_ANONYMOUS="1/min", API_SEARCH_THROTTLE_ANONYMOUS="1/min"
+)
+def test_search_and_api_use_independent_buckets() -> None:
+    client = APIClient()
+    assert client.get(SEARCH_URL).status_code == status.HTTP_200_OK
+    assert client.get(PROBE_URL).status_code == status.HTTP_200_OK
+    assert client.get(SEARCH_URL).status_code == status.HTTP_429_TOO_MANY_REQUESTS
+    assert client.get(PROBE_URL).status_code == status.HTTP_429_TOO_MANY_REQUESTS

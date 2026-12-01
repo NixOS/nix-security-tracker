@@ -11,6 +11,7 @@ from api.packages.serializers import (
     PackageSearchQuerySerializer,
     PackageSearchResponseSerializer,
 )
+from api.throttling import SearchRateThrottle
 from shared.models.nix_evaluation import NixDerivation
 from shared.package_clustering import search_packages
 
@@ -37,6 +38,7 @@ class PackageSearchView(APIView):
     """Public endpoint to fuzzy-search packages by attribute path or name."""
 
     permission_classes = [AllowAny]
+    throttle_classes = [SearchRateThrottle]
 
     @extend_schema(
         operation_id="searchPackages",

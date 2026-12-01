@@ -13,29 +13,33 @@ def search(client: APIClient, **params: Any) -> Any:
     return client.get(reverse("package-search"), params)
 
 
+PY3 = "python3Packages.requests"
+PY312 = "python312Packages.requests"
+
+
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    "query",
+    ("query", "expected_attributes"),
     [
-        "python3Packages.requests",  # exact attribute
-        "reque",  # prefix
-        "reqests",  # typo
-        "requests",  # package name
+        pytest.param(PY3, [PY3, PY312], id="exact-attribute"),
+        pytest.param("reque", [PY312, PY3], id="prefix"),
+        pytest.param("reqests", [PY312, PY3], id="typo"),
+        pytest.param("requests", [PY312, PY3], id="package-name"),
     ],
 )
 def test_search_finds_package(
     anonymous_client: APIClient,
     make_package: Callable[..., Package],
     query: str,
+    expected_attributes: list[str],
 ) -> None:
-
     pkg = make_package(
         name="requests",
         homepage="https://requests.readthedocs.io",
         description="HTTP library for Python",
-        attrpath="python3Packages.requests",
+        attrpath=PY3,
     )
-    PackageAttrpath.objects.create(package=pkg, attrpath="python312Packages.requests")
+    PackageAttrpath.objects.create(package=pkg, attrpath=PY312)
     make_package(name="curl", attrpath="curl", description="Transfer tool")
 
     response = search(anonymous_client, q=query)
@@ -45,22 +49,17 @@ def test_search_finds_package(
         "description": "HTTP library for Python",
     }
     assert response.data == {
-        "packages": {
-            "python312Packages.requests": details,
-            "python3Packages.requests": details,
-        },
+        "packages": {attribute: details for attribute in expected_attributes},
         "attribute_package_groups": [
             {
                 "package_id": pkg.pk,
                 "name": "requests",
                 **details,
-                "attributes": [
-                    "python312Packages.requests",
-                    "python3Packages.requests",
-                ],
+                "attributes": expected_attributes,
             }
         ],
     }
+    assert list(response.data["packages"]) == expected_attributes
 
 
 @pytest.mark.django_db

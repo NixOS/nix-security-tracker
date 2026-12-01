@@ -1,15 +1,13 @@
 import django.contrib.postgres.indexes
-from django.contrib.postgres.operations import TrigramExtension
 from django.db import migrations
 
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("shared", "0113_drop_derivation_link_history"),
+        ("shared", "0116_unique_derivation_per_proposal"),
     ]
 
     operations = [
-        TrigramExtension(),
         migrations.AddIndex(
             model_name="package",
             index=django.contrib.postgres.indexes.GinIndex(
