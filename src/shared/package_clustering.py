@@ -285,7 +285,8 @@ def search_packages(query: str, limit: int) -> list[Package]:
     Each package is returned once with all its attribute paths, best matches first.
     """
     with transaction.atomic(), connection.cursor() as cursor:
-        # `SET LOCAL` scopes the threshold used by the `%>` operator to this transaction.
+        # Scope the lowered threshold to this transaction,
+        # so it doesn't leak into other queries on the reused connection
         cursor.execute(
             "SELECT set_config('pg_trgm.word_similarity_threshold', %s, true)",
             [str(WORD_SIMILARITY_THRESHOLD)],

@@ -256,6 +256,8 @@ class Settings(BaseSettings):
         API_THROTTLE_SECURITY_TEAM: str = "3000/min"
         API_BULK_THROTTLE_AUTHENTICATED: str = "5/min"
         API_BULK_THROTTLE_SECURITY_TEAM: str = "30/min"
+        API_SEARCH_THROTTLE_ANONYMOUS: str = "20/min"
+        API_SEARCH_THROTTLE_AUTHENTICATED: str = "200/min"
         API_BULK_MAX_AFFECTED: int = Field(
             description="""
             Maximum number of suggestions a single bulk operation may affect.
@@ -437,7 +439,6 @@ INSTALLED_APPS = [
     "django.contrib.auth",
     "django.contrib.contenttypes",
     "django.contrib.humanize",
-    "django.contrib.postgres",
     "django.contrib.sessions",
     "django.contrib.messages",
     "django.contrib.postgres",
