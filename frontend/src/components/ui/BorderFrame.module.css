@@ -35,7 +35,7 @@
 
 .slot {
   position: absolute;
-  background: white;
+  background: var(--bg);
   color: var(--gray);
 }
 

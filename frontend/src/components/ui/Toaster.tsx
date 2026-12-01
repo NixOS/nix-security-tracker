@@ -27,8 +27,8 @@ const typeToFg: Record<string, string> = {
 
 const typeToBg: Record<string, string> = {
   error: "bg-red",
-  warning: "bg-yellow-light",
-  success: "bg-green-light",
+  warning: "bg-faint-yellow",
+  success: "bg-faint-green",
 };
 
 const typeToIcon: Record<string, typeof InfoIcon> = {

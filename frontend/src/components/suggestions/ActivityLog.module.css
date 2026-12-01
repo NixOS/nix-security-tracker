@@ -7,7 +7,7 @@
 }
 
 .containerOpen {
-  background-color: var(--light-gray);
+  background-color: var(--faint-gray);
 }
 
 .reminder {
@@ -20,7 +20,7 @@
 .reminderOpen {
   padding-left: var(--space-s);
   padding-right: var(--space-s);
-  background-color: var(--light-gray);
+  background-color: var(--faint-gray);
 }
 
 .table {

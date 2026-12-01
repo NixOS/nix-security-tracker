@@ -14,9 +14,7 @@ export function Tooltip({ content, children, compact = false }: TooltipProps) {
       <ArkTooltip.Trigger asChild>{children}</ArkTooltip.Trigger>
       <Portal>
         <ArkTooltip.Positioner>
-          <ArkTooltip.Content
-            className={cx("rounded box border shadow bg-white", compact && "compact")}
-          >
+          <ArkTooltip.Content className={cx("rounded box border shadow bg", compact && "compact")}>
             {content}
           </ArkTooltip.Content>
         </ArkTooltip.Positioner>

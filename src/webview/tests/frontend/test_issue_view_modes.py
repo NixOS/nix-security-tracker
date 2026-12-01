@@ -46,34 +46,41 @@ def test_issue_detail_own_suggestions_toggle_switches_view(
     expect(page.get_by_test_id(f"suggestion-{suggestion.pk}-tabs")).to_be_visible()
 
 
-def test_issue_list_defaults_to_collapsed_with_no_suggestions_shown(
+def test_issue_list_defaults_to_expanded_with_collapsed_suggestions(
     live_server: LiveServer,
     page: Page,
     issue: NixpkgsIssue,
 ) -> None:
-    """By default, an issue list shows collapsed issue cards with no suggestions."""
+    """
+    By default, an issue list shows expanded issue cards with their suggestions collapsed.
+    """
     suggestion = issue.suggestions.get()
     page.goto(live_server.url + ISSUE_LIST)
-    expect(page.get_by_test_id(f"issue-{issue.code}")).to_be_visible()
-    expect(page.get_by_test_id(f"suggestion-{suggestion.pk}")).to_have_count(0)
+    expect(page.get_by_test_id(f"suggestion-{suggestion.pk}-collapsed")).to_be_visible()
+    expect(page).not_to_have_url(re.compile(r"issueView="))
 
 
-def test_issue_list_wide_toggle_switches_to_expanded(
+def test_issue_list_wide_toggle_switches_to_collapsed(
     live_server: LiveServer,
     page: Page,
     issue: NixpkgsIssue,
 ) -> None:
-    """Picking "Expanded" in the issue-list-wide toggle reveals every issue's suggestions
-    (collapsed by default)."""
+    """
+    Picking "Collapsed" in the issue-list-wide toggle hides every issue's suggestions.
+    """
     suggestion = issue.suggestions.get()
     page.goto(live_server.url + ISSUE_LIST)
+    expect(page.get_by_test_id(f"suggestion-{suggestion.pk}-collapsed")).to_be_visible()
 
     page.get_by_test_id("issue-view-toggle").get_by_role(
-        "button", name="Expanded"
+        "button", name="Collapsed"
     ).click()
 
-    expect(page.get_by_test_id(f"suggestion-{suggestion.pk}-collapsed")).to_be_visible()
-    expect(page).to_have_url(re.compile(r"[?&]issueView=expanded"))
+    expect(page.get_by_test_id(f"issue-{issue.code}-title")).to_be_visible()
+    expect(page.get_by_test_id(f"suggestion-{suggestion.pk}-collapsed")).to_have_count(
+        0
+    )
+    expect(page).to_have_url(re.compile(r"[?&]issueView=collapsed"))
 
 
 def test_issue_list_wide_suggestion_toggle_affects_every_issue(
@@ -90,7 +97,7 @@ def test_issue_list_wide_suggestion_toggle_affects_every_issue(
         ["CVE-2026-6002"], make_container, make_cached_suggestion
     )
 
-    page.goto(live_server.url + ISSUE_LIST + "?issueView=expanded")
+    page.goto(live_server.url + ISSUE_LIST)
     page.get_by_test_id("suggestion-view-toggle").get_by_role(
         "button", name="Compact"
     ).click()
@@ -118,7 +125,7 @@ def test_per_issue_suggestion_override_only_affects_that_issue(
         ["CVE-2026-6012"], make_container, make_cached_suggestion
     )
 
-    page.goto(live_server.url + ISSUE_LIST + "?issueView=expanded")
+    page.goto(live_server.url + ISSUE_LIST)
     first_card = page.get_by_test_id(f"issue-{first.code}")
     first_card.get_by_test_id(
         f"issue-{first.code}-suggestions-view-toggle"
@@ -152,7 +159,7 @@ def test_per_suggestion_override_within_an_issue_only_affects_that_suggestion(
     )
     first, second = issue.suggestions.order_by("pk")
 
-    page.goto(live_server.url + ISSUE_LIST + "?issueView=expanded")
+    page.goto(live_server.url + ISSUE_LIST)
     page.get_by_test_id(f"suggestion-{first.pk}-view-toggle").get_by_role(
         "button", name="Compact"
     ).click()

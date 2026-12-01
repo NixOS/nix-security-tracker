@@ -104,7 +104,7 @@ export function NotificationItem({ notification, suggestionViewMode = "collapsed
 
           {isObsolete && (
             <details
-              className="rounded box bg-yellow-light prose"
+              className="rounded box bg-faint-yellow prose"
               data-testid={`notification-${id}-obsolete`}
             >
               <summary className="bold">This notification is obsolete</summary>

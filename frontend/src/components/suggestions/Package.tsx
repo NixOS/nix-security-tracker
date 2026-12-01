@@ -9,7 +9,7 @@ import { useState } from "preact/hooks";
 import type { PackageGroup, SuggestionPackageBranches } from "@/api/generated/models";
 import { Collapsible } from "@/components/ui/Collapsible";
 import { ExternalLink } from "@/components/ui/ExternalLink";
-import { usePackageMutation } from "@/hooks/usePackage";
+import { useDeletePackageMutation, usePackageMutation } from "@/hooks/usePackage";
 import { useSuggestionListFilterHref, withPackageFilter } from "@/hooks/useSuggestionListFilters";
 import { cx } from "@/utils/className";
 import { formatTime } from "@/utils/date";
@@ -69,6 +69,10 @@ function Attribute({ row, suggestionId, editable }: AttributeProps) {
           description={row.item.pkg.description}
           branches={row.item.pkg.branches}
         />
+        {/* Only added packages can be in no tracked channel: matched ones come from the latest evaluations. */}
+        {row.state === "added" && Object.keys(row.item.pkg.branches).length === 0 && (
+          <p className={`text-gray ${styles.details}`}>Not in any tracked channel</p>
+        )}
       </PackageItemLine>
     </li>
   );
@@ -170,16 +174,42 @@ function GroupedAttribute({ row, suggestionId, editable, showBranches }: Grouped
 type PackageItemLineProps = {
   suggestionId: number;
   editable: boolean;
-  /** Attributes the ignore/restore button acts on. */
+  /** Attributes the button acts on. */
   attributes: readonly ItemRow<PackageEntry>[];
   children: ComponentChildren;
 };
 
 /**
- * Line of the packages list with an ignore/restore button acting on some attributes.
- * The button restores only when all of them are ignored, and ignores otherwise.
+ * Line of the packages list with a button acting on some attributes.
+ * Attributes added by hand can only be deleted, so the button deletes when all of them were added.
+ * Otherwise it ignores or restores the others: it restores only when all of them are ignored, and ignores otherwise.
  */
 function PackageItemLine({ suggestionId, editable, attributes, children }: PackageItemLineProps) {
+  const others = attributes.filter((row) => row.state !== "added");
+  return others.length === 0 ? (
+    <DeleteItemLine suggestionId={suggestionId} editable={editable} attributes={attributes}>
+      {children}
+    </DeleteItemLine>
+  ) : (
+    <IgnoreRestoreItemLine
+      suggestionId={suggestionId}
+      editable={editable}
+      attributes={others}
+      // Attributes added by hand are active, so the line doesn't look ignored with any of them.
+      looksIgnored={allIgnored(attributes)}
+    >
+      {children}
+    </IgnoreRestoreItemLine>
+  );
+}
+
+function IgnoreRestoreItemLine({
+  suggestionId,
+  editable,
+  attributes,
+  looksIgnored,
+  children,
+}: PackageItemLineProps & { looksIgnored: boolean }) {
   const mutation = usePackageMutation(suggestionId);
   const ignored = allIgnored(attributes);
 
@@ -196,12 +226,41 @@ function PackageItemLine({ suggestionId, editable, attributes, children }: Packa
 
   return (
     <SuggestionItemLine
-      ignored={ignored}
+      ignored={looksIgnored}
       action={
         editable && (
           <IgnoreRestoreButton
             action={ignored ? "restore" : "ignore"}
             icon={ignored ? PackagePlusIcon : PackageMinusIcon}
+            onClick={handleClick}
+            disabled={mutation.isPending}
+          />
+        )
+      }
+    >
+      {children}
+    </SuggestionItemLine>
+  );
+}
+
+function DeleteItemLine({ suggestionId, editable, attributes, children }: PackageItemLineProps) {
+  const mutation = useDeletePackageMutation(suggestionId);
+
+  function handleClick() {
+    mutation.mutate({
+      id: suggestionId,
+      params: { package_attributes: attributes.map((row) => row.item.attribute) },
+    });
+  }
+
+  return (
+    <SuggestionItemLine
+      ignored={false}
+      action={
+        editable && (
+          <IgnoreRestoreButton
+            action="delete"
+            icon={PackageMinusIcon}
             onClick={handleClick}
             disabled={mutation.isPending}
           />
@@ -252,8 +311,8 @@ function AttributeTitle({ attribute }: { attribute: string }) {
 }
 
 function versionStatusClass(status: string | null): string {
-  if (status === "affected") return "bg-red-light";
-  if (status === "unaffected") return "bg-green-light";
+  if (status === "affected") return "bg-faint-red";
+  if (status === "unaffected") return "bg-faint-green";
   return "";
 }
 

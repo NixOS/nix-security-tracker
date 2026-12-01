@@ -40,6 +40,7 @@ let
 
     runtimeInputs = [
       pkgs.git
+      pkgs.zstd
       pythonEnv
     ];
     runtimeEnv = cfg.env;
@@ -207,7 +208,7 @@ in
     suggestionRefreshProcesses = mkOption {
       description = ''
         How many parallel pgpubsub listener processes to run for
-        SuggestionRefreshChannel, i.e. how many suggestion derivation-link
+        RefreshSuggestion, i.e. how many suggestion derivation-link
         refreshes can run concurrently after an evaluation completes.
       '';
       type = types.int;
@@ -329,6 +330,10 @@ in
       };
     };
 
+    # Evaluation logs are unused, only there for debugging
+    systemd.tmpfiles.settings."10-nix-security-tracker".${cfg.settings.EVALUATION_LOGS_DIRECTORY}.e.age =
+      "30d";
+
     # Catch up on a missed sync right after boot
     systemd.timers.nix-security-tracker-github-teams = {
       timerConfig.Persistent = true;
@@ -341,6 +346,7 @@ in
             pythonEnv
             manage
             pkgs.nix-eval-jobs
+            pkgs.zstd
           ];
           wantedBy = [ "nix-security-tracker.target" ];
           partOf = [ "nix-security-tracker.target" ];
@@ -462,7 +468,7 @@ in
               ${manage.name} listen --recover \
                 --processes ${toString cfg.maxJobProcessors} \
                 --channels \
-                  shared.channels.NixEvaluationChannel
+                  shared.channels.NewEvaluation
             '';
           };
 
@@ -490,27 +496,6 @@ in
             '';
           };
 
-          # FIXME(@fricklerhandwerk): This only needs to run once, since new suggestions get the data automatically.
-          # Remove before the next deployment to production.
-          nix-security-tracker-backfill-package-links = {
-            description = "Web security tracker - backfill package links for existing proposals";
-            after = [
-              "network.target"
-              "postgresql.service"
-              "nix-security-tracker-migrations.service"
-              "nix-security-tracker-caching.service"
-            ];
-            requires = [
-              "postgresql.service"
-              "nix-security-tracker-migrations.service"
-            ];
-
-            serviceConfig.Type = "oneshot";
-            script = ''
-              ${manage.name} backfill_proposal_package_links
-            '';
-          };
-
           nix-security-tracker-worker = {
             description = "Web security tracker - background job processor";
             requiredBy = [ "nix-security-tracker-workers.target" ];
@@ -531,10 +516,8 @@ in
             script = ''
               ${manage.name} listen --recover \
                 --channels \
-                  shared.channels.NixChannelInsertChannel \
-                  shared.channels.NixChannelUpdateChannel \
-                  shared.channels.ContainerChannel \
-                  shared.channels.CVEDerivationClusterProposalChannel \
+                  shared.channels.NewContainer \
+                  shared.channels.NewSuggestion \
             '';
           };
 
@@ -559,8 +542,8 @@ in
               ${manage.name} listen \
                 --processes ${toString cfg.suggestionRefreshProcesses} \
                 --channels \
-                  shared.channels.NixEvaluationUpdateChannel \
-                  shared.channels.SuggestionRefreshChannel \
+                  shared.channels.UpdatedEvaluation \
+                  shared.channels.RefreshSuggestion \
             '';
           };
 

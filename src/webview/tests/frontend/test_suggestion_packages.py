@@ -4,8 +4,10 @@ import pytest
 from playwright.sync_api import Locator, Page, expect
 from pytest_django.live_server_helper import LiveServer
 
+from shared.cache_suggestions import cache_suggestion
 from shared.models.linkage import CVEDerivationClusterProposal, ProvenanceFlags
 from shared.models.nix_evaluation import NixDerivation, NixMaintainer
+from shared.package_clustering import cluster_packages
 
 from .routes import SUGGESTION_DETAIL, SUGGESTION_LIST
 
@@ -521,3 +523,131 @@ def test_package_group_inconsistent_versions_per_attribute(
             has=as_committer.get_by_role("heading", name=attribute, exact=True)
         )
         expect(attribute_item.get_by_text(version, exact=True)).to_be_visible()
+
+
+@pytest.fixture
+def extra_package(make_drv: Callable[..., NixDerivation]) -> NixDerivation:
+    """A derivation the matcher did not link to the suggestion."""
+    drv = make_drv(pname="extra")
+    cluster_packages(NixDerivation.objects.filter(pk=drv.pk))
+    return drv
+
+
+@pytest.mark.django_db
+def test_package_add_form_hidden_for_anonymous(
+    live_server: LiveServer,
+    page: Page,
+    suggestion_with_package: Callable[..., CVEDerivationClusterProposal],
+) -> None:
+    suggestion = suggestion_with_package()
+    page.goto(live_server.url + SUGGESTION_DETAIL + f"/{suggestion.pk}")
+    packages = page.get_by_test_id(f"suggestion-{suggestion.pk}-packages")
+    expect(packages.get_by_text(PACKAGE_ATTRIBUTE, exact=True)).to_be_visible()
+    expect(packages.get_by_placeholder("Attribute path")).to_be_hidden()
+
+
+@pytest.mark.django_db
+def test_package_add_and_delete(
+    live_server: LiveServer,
+    as_committer: Page,
+    suggestion_with_package: Callable[..., CVEDerivationClusterProposal],
+    extra_package: NixDerivation,
+) -> None:
+    """A committer can add a package the matcher missed, and delete it again."""
+    suggestion = suggestion_with_package()
+    as_committer.goto(live_server.url + SUGGESTION_DETAIL + f"/{suggestion.pk}")
+    packages = as_committer.get_by_test_id(f"suggestion-{suggestion.pk}-packages")
+
+    packages.get_by_placeholder("Attribute path").fill(extra_package.attribute)
+    packages.get_by_role("button", name="Add").click()
+
+    expect(packages.get_by_text(extra_package.attribute, exact=True)).to_be_visible()
+    expect(packages.get_by_role("button", name="Delete")).to_be_visible()
+
+    activity_log_toggle = as_committer.get_by_test_id(
+        f"suggestion-{suggestion.pk}-activity-log-toggle"
+    )
+    activity_log_toggle.click()
+    activity_log = as_committer.get_by_test_id(
+        f"suggestion-{suggestion.pk}-activity-log"
+    )
+    expect(activity_log.get_by_text("added package", exact=False)).to_be_visible()
+
+    packages.get_by_role("button", name="Delete").click()
+    expect(packages.get_by_text(extra_package.attribute, exact=True)).to_be_hidden()
+    expect(packages.get_by_text(PACKAGE_ATTRIBUTE, exact=True)).to_be_visible()
+
+
+@pytest.mark.django_db
+def test_package_add_unknown_attribute_shows_inline_error(
+    live_server: LiveServer,
+    as_committer: Page,
+    suggestion_with_package: Callable[..., CVEDerivationClusterProposal],
+) -> None:
+    suggestion = suggestion_with_package()
+    as_committer.goto(live_server.url + SUGGESTION_DETAIL + f"/{suggestion.pk}")
+    packages = as_committer.get_by_test_id(f"suggestion-{suggestion.pk}-packages")
+
+    packages.get_by_placeholder("Attribute path").fill("does-not-exist")
+    packages.get_by_role("button", name="Add").click()
+
+    expect(packages.get_by_text("Not in any tracked channel")).to_be_visible()
+
+
+@pytest.mark.django_db
+def test_package_added_to_group_is_deleted_not_ignored(
+    live_server: LiveServer,
+    as_committer: Page,
+    suggestion_with_package_group: CVEDerivationClusterProposal,
+    make_drv: Callable[..., NixDerivation],
+) -> None:
+    """
+    An attribute added to a group keeps its own delete button, and ignoring the group leaves it out.
+    """
+    suggestion = suggestion_with_package_group
+    added = make_drv(pname=GROUP_PACKAGE, attribute="pkgsMusl.foo")
+    suggestion.add_packages([added.attribute])
+    as_committer.goto(live_server.url + SUGGESTION_DETAIL + f"/{suggestion.pk}")
+    packages = as_committer.get_by_test_id(f"suggestion-{suggestion.pk}-packages")
+    group = packages.get_by_role("listitem").filter(
+        has=fold_toggle(as_committer, GROUP_PACKAGE)
+    )
+    expect(group.get_by_text("(3)", exact=True)).to_be_visible()
+
+    group.get_by_role("button", name="Ignore", exact=True).first.click()
+
+    expect(
+        packages.get_by_role("button", name="Ignored (2)", exact=True)
+    ).to_be_visible()
+    expect(group.get_by_text("(1 of 3)", exact=True)).to_be_visible()
+    # The group still holds an active package, the added one, so it doesn't fade like ignored ones.
+    expect(group.locator("[class*='faded']")).to_have_count(0)
+    fold_toggle(as_committer, GROUP_PACKAGE).click()
+    expect(
+        group.get_by_role("listitem")
+        .filter(has_text=added.attribute)
+        .get_by_role("button", name="Delete", exact=True)
+    ).to_be_visible()
+
+
+@pytest.mark.django_db
+def test_unavailable_added_package_can_be_deleted(
+    live_server: LiveServer,
+    as_committer: Page,
+    suggestion_with_package: Callable[..., CVEDerivationClusterProposal],
+    extra_package: NixDerivation,
+) -> None:
+    """An added package that is in no tracked channel has no data, but is still listed."""
+    suggestion = suggestion_with_package()
+    suggestion.add_packages([extra_package.attribute])
+    # As after a refresh that no longer finds the attribute in any tracked channel.
+    suggestion.derivationclusterproposallink_set.manual().delete()
+    cache_suggestion(suggestion)
+
+    as_committer.goto(live_server.url + SUGGESTION_DETAIL + f"/{suggestion.pk}")
+    packages = as_committer.get_by_test_id(f"suggestion-{suggestion.pk}-packages")
+    expect(packages.get_by_text("Not in any tracked channel")).to_be_visible()
+    expect(packages.get_by_text(extra_package.attribute, exact=True)).to_be_visible()
+
+    packages.get_by_role("button", name="Delete").click()
+    expect(packages.get_by_text(extra_package.attribute, exact=True)).to_be_hidden()

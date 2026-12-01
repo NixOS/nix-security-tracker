@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import os
 import pathlib
 import random
 import signal
@@ -9,7 +10,6 @@ import tempfile
 import time
 from collections.abc import AsyncGenerator, AsyncIterator
 
-import aiofiles
 import pgpubsub
 from asgiref.sync import sync_to_async
 from django.conf import settings
@@ -17,7 +17,7 @@ from django.db import transaction
 from django.db.models import Avg
 from django.utils import timezone
 
-from shared.channels import NixEvaluationChannel
+from shared.channels import NewEvaluation
 from shared.evaluation import (
     SyncBatchAttributeIngester,
     parse_evaluation_result,
@@ -93,6 +93,31 @@ async def running_evaluation(
             with contextlib.suppress(ProcessLookupError):
                 process.kill()
             await process.wait()
+
+
+@contextlib.asynccontextmanager
+async def compressed_log(path: pathlib.Path) -> AsyncIterator[int]:
+    """
+    Create an FD that zstd-compresses into `path`.
+
+    Evaluation logs compress very well.
+    """
+    read_fd, write_fd = os.pipe()
+    try:
+        compressor = await asyncio.create_subprocess_exec(
+            "zstd", "--quiet", "--force", "-o", str(path), stdin=read_fd
+        )
+    except BaseException:
+        os.close(write_fd)
+        raise
+    finally:
+        os.close(read_fd)
+    try:
+        yield write_fd
+    finally:
+        # Wait for zstd to finish
+        os.close(write_fd)
+        await compressor.wait()
 
 
 async def realtime_batch_process_attributes(
@@ -252,16 +277,14 @@ async def evaluation_entrypoint(
             # Extract a working tree out of it for our needs.
             evaluation_log_filepath = (
                 pathlib.Path(settings.EVALUATION_LOGS_DIRECTORY)
-                / f"evaluation-{evaluation.commit_sha1}.log"
+                / f"evaluation-{evaluation.commit_sha1}.log.zst"
             )
             async with (
                 repo.extract_working_tree(
                     evaluation.commit_sha1, working_tree_path
                 ) as working_tree,
-                aiofiles.open(evaluation_log_filepath, "w") as eval_log,
-                running_evaluation(
-                    working_tree.path, eval_log.fileno()
-                ) as eval_process,
+                compressed_log(evaluation_log_filepath) as eval_log_fd,
+                running_evaluation(working_tree.path, eval_log_fd) as eval_process,
             ):
                 assert eval_process.stdout is not None, (
                     "Expected a valid `stdout` pipe for the asynchronous evaluation process"
@@ -322,7 +345,7 @@ async def evaluation_entrypoint(
         )
 
 
-@pgpubsub.post_insert_listener(NixEvaluationChannel)
+@pgpubsub.post_insert_listener(NewEvaluation)
 def run_evaluation_job(old: None, new: NixEvaluation) -> None:
     evaluation = NixEvaluation.objects.prefetch_related("on_branches").get(pk=new.pk)
     average_evaluation_time = NixEvaluation.objects.aggregate(

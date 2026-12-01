@@ -48,7 +48,7 @@
 }
 
 .cell[data-disabled] {
-  color: var(--light-gray);
+  color: var(--faint-gray);
   cursor: not-allowed;
 }
 
@@ -57,7 +57,7 @@
 }
 
 .cell[data-in-range] {
-  background-color: var(--light-gray);
+  background-color: var(--faint-gray);
 }
 
 .cell[data-selected] {

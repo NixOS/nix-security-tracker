@@ -1,31 +1,27 @@
-import type {
-  PackageGroup,
-  SuggestionOriginalPackages,
-  SuggestionPackages,
-} from "@/api/generated/models";
+import type { PackageGroup, SuggestionPackages } from "@/api/generated/models";
 import { Package } from "./Package";
+import { PackageAddForm } from "./PackageAddForm";
 import { SuggestionItemCollection } from "./SuggestionItemCollection";
 import { SuggestionSectionHeading } from "./SuggestionSectionHeadings";
 import { ignoredRows, packageSlotRows } from "./suggestionItems";
 
 type Props = {
   suggestionId: number;
-  original: SuggestionOriginalPackages;
-  active: SuggestionPackages;
-  ignored: SuggestionPackages;
+  packages: SuggestionPackages;
+  /** Packages added by hand that are in no tracked channel. */
+  unavailable: readonly string[];
   groups: readonly PackageGroup[];
   editable: boolean;
 };
 
 export function CategorizedPackagesList({
   suggestionId,
-  original,
-  active,
-  ignored,
+  packages,
+  unavailable,
   groups,
   editable,
 }: Props) {
-  const rows = packageSlotRows(original, active, ignored, groups);
+  const rows = packageSlotRows(packages, unavailable, groups);
   return (
     <SuggestionItemCollection
       rows={rows}
@@ -41,6 +37,7 @@ export function CategorizedPackagesList({
           showIgnored={showIgnored}
         />
       )}
+      footer={editable && <PackageAddForm suggestionId={suggestionId} />}
     />
   );
 }

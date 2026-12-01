@@ -6,7 +6,7 @@
  */
 export type IssueViewMode = "expanded" | "collapsed";
 
-export const DEFAULT_ISSUE_VIEW_MODE: IssueViewMode = "collapsed";
+export const DEFAULT_ISSUE_VIEW_MODE: IssueViewMode = "expanded";
 
 export const ISSUE_VIEW_MODES: readonly IssueViewMode[] = ["expanded", "collapsed"];
 

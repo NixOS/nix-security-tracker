@@ -36,17 +36,19 @@ from api.suggestions.serializers import (
     IssueDraftPublishSerializer,
     MaintainerSerializer,
     SuggestionBundleSerializer,
-    SuggestionCategorizedMaintainersSerializer,
-    SuggestionCategorizedPackagesSerializer,
-    SuggestionCategorizedUrlReferencesSerializer,
     SuggestionCommentSerializer,
     SuggestionMaintainerAddSerializer,
     SuggestionMaintainerDeleteSerializer,
     SuggestionMaintainerUpdateSerializer,
+    SuggestionPackageAddSerializer,
+    SuggestionPackageDeleteSerializer,
     SuggestionPackageUpdateSerializer,
     SuggestionReferenceUpdateSerializer,
     SuggestionSerializer,
     SuggestionSharedStateSerializer,
+    SuggestionStatusMaintainersSerializer,
+    SuggestionStatusPackagesSerializer,
+    SuggestionStatusUrlReferencesSerializer,
     build_activity_log_map,
 )
 from api.throttling import BulkRateThrottle
@@ -148,8 +150,10 @@ class SuggestionFilterSet(filters.FilterSet):
             "created_at_before",
         ]
 
-    def filter_package(self, queryset: QuerySet, name: str, value: str) -> QuerySet:
-        return queryset.filter(cached__payload__packages__has_key=value)
+    def filter_package(
+        self, queryset: CVEDerivationClusterProposalQuerySet, name: str, value: str
+    ) -> QuerySet:
+        return queryset.with_active_package(value)
 
     def filter_affected_product(
         self, queryset: CVEDerivationClusterProposalQuerySet, name: str, value: str
@@ -599,9 +603,9 @@ class SuggestionViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericView
     @extend_schema(
         methods=["get"],
         operation_id="getSuggestionReferences",
-        description="Get the categorized URL references of a suggestion (original, active, ignored).",
+        description="Get the URL references of a suggestion, keyed by URL, with their status (active, ignored).",
         responses={
-            200: SuggestionCategorizedUrlReferencesSerializer,
+            200: SuggestionStatusUrlReferencesSerializer(),
             404: ErrorDetailSerializer,
         },
     )
@@ -627,8 +631,10 @@ class SuggestionViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericView
         if request.method == "GET":
             instance = self.get_object()
             instance.ensure_fresh_cache()
-            data = instance.cached.payload["categorized_url_references"]
-            return Response(SuggestionCategorizedUrlReferencesSerializer(data).data)
+            data = instance.cached.payload["url_references"]
+            return Response(
+                SuggestionStatusUrlReferencesSerializer().to_representation(data)
+            )
         elif request.method == "PATCH":
             serializer = self.get_serializer(data=request.data)
             serializer.is_valid(raise_exception=True)
@@ -652,9 +658,9 @@ class SuggestionViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericView
     @extend_schema(
         methods=["get"],
         operation_id="getSuggestionMaintainers",
-        description="Get the categorized maintainers of a suggestion (original, active, ignored, added).",
+        description="Get the maintainers of a suggestion, keyed by GitHub ID, with their status (active, ignored, added) and orphan status (whether they no longer belong to active packages).",
         responses={
-            200: SuggestionCategorizedMaintainersSerializer,
+            200: SuggestionStatusMaintainersSerializer(),
             404: ErrorDetailSerializer,
         },
     )
@@ -720,8 +726,10 @@ class SuggestionViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericView
         if request.method == "GET":
             instance = self.get_object()
             instance.ensure_fresh_cache()
-            data = instance.cached.payload["categorized_maintainers"]
-            return Response(SuggestionCategorizedMaintainersSerializer(data).data)
+            data = instance.cached.payload["maintainers"]
+            return Response(
+                SuggestionStatusMaintainersSerializer().to_representation(data)
+            )
         elif request.method == "PATCH":
             serializer = self.get_serializer(data=request.data)
             serializer.is_valid(raise_exception=True)
@@ -763,9 +771,9 @@ class SuggestionViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericView
     @extend_schema(
         methods=["get"],
         operation_id="getSuggestionPackages",
-        description="Get the categorized packages of a suggestion (original, active, ignored).",
+        description="Get the packages of a suggestion, keyed by attribute, with their status (active, ignored) and whether they were added by hand.",
         responses={
-            200: SuggestionCategorizedPackagesSerializer,
+            200: SuggestionStatusPackagesSerializer(),
             404: ErrorDetailSerializer,
         },
     )
@@ -784,31 +792,60 @@ class SuggestionViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericView
             404: ErrorDetailSerializer,
         },
     )
+    @extend_schema(
+        methods=["post"],
+        operation_id="addSuggestionPackage",
+        description=(
+            "Manually add packages that the matcher did not find. "
+            "Fails if any of the packages is unknown, already part of the suggestion, or already added."
+        ),
+        request=SuggestionPackageAddSerializer,
+        responses={
+            204: None,
+            400: ErrorDetailSerializer,
+            403: ErrorDetailSerializer,
+            404: ErrorDetailSerializer,
+        },
+    )
+    @extend_schema(
+        methods=["delete"],
+        operation_id="deleteSuggestionPackage",
+        description=(
+            "Delete manually added packages. "
+            "Fails if any of the packages was not added manually."
+        ),
+        # NOTE: Passed as query parameter for the same reason as `deleteSuggestionMaintainer`.
+        parameters=[
+            OpenApiParameter(
+                name="package_attributes",
+                type={"type": "array", "items": {"type": "string"}},
+                location=OpenApiParameter.QUERY,
+                required=True,
+                explode=True,
+                description="Attribute names of the manually added packages to delete. Repeat the parameter for each package.",
+            ),
+        ],
+        responses={
+            204: None,
+            400: ErrorDetailSerializer,
+            403: ErrorDetailSerializer,
+            404: ErrorDetailSerializer,
+        },
+    )
     @action(
         detail=True,
-        methods=["get", "patch"],
+        methods=["get", "patch", "post", "delete"],
         url_path="packages",
         serializer_class=SuggestionPackageUpdateSerializer,
     )
     def packages(self, request: Request, pk: int) -> Response:
         if request.method == "GET":
-            # FIXME(@florentc): On the model side, packages don't follow the "categorized" convention of maintainers and references.
-            # This converts to the convention to present a unified interface to API users.
-            # Eventually, this should be at the model level.
             instance = self.get_object()
             instance.ensure_fresh_cache()
-            payload = instance.cached.payload
-            active = payload["packages"]
-            data = {
-                "original": payload["original_packages"],
-                "active": active,
-                "ignored": {
-                    k: v
-                    for k, v in payload["original_packages"].items()
-                    if k not in active
-                },
-            }
-            return Response(SuggestionCategorizedPackagesSerializer(data).data)
+            data = instance.cached.payload["packages"]
+            return Response(
+                SuggestionStatusPackagesSerializer().to_representation(data)
+            )
         elif request.method == "PATCH":
             serializer = self.get_serializer(data=request.data)
             serializer.is_valid(raise_exception=True)
@@ -823,6 +860,28 @@ class SuggestionViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericView
                     instance.restore_packages(
                         serializer.validated_data["package_attributes"]
                     )
+            except ValidationError as e:
+                raise DRFValidationError(e.message_dict)
+            return Response(status=204)
+        elif request.method == "POST":
+            serializer = SuggestionPackageAddSerializer(data=request.data)
+            serializer.is_valid(raise_exception=True)
+            instance = self.get_object()
+            instance.ensure_fresh_cache()
+            try:
+                instance.add_packages(serializer.validated_data["package_attributes"])
+            except ValidationError as e:
+                raise DRFValidationError(e.message_dict)
+            return Response(status=204)
+        elif request.method == "DELETE":
+            serializer = SuggestionPackageDeleteSerializer(data=request.query_params)
+            serializer.is_valid(raise_exception=True)
+            instance = self.get_object()
+            instance.ensure_fresh_cache()
+            try:
+                instance.remove_packages(
+                    serializer.validated_data["package_attributes"]
+                )
             except ValidationError as e:
                 raise DRFValidationError(e.message_dict)
             return Response(status=204)

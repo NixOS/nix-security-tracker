@@ -18,5 +18,5 @@
 }
 
 .item[data-highlighted] {
-  background-color: var(--light-gray);
+  background-color: var(--faint-gray);
 }

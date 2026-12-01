@@ -70,7 +70,7 @@ def test_publish_creates_issue_and_shows_success_toast_with_links(
 
     # The success toast uses the theme's light green, the counterpart to error toasts.
     toast = as_committer.get_by_text("Issue published").locator("..")
-    expect(toast).to_have_class(re.compile(r"\bbg-green-light\b"))
+    expect(toast).to_have_class(re.compile(r"\bbg-faint-green\b"))
 
     tracker_link = as_committer.get_by_role("link", name="Issue detail on the tracker")
     expect(tracker_link).to_be_visible()

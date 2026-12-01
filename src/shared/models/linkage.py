@@ -8,8 +8,8 @@ import pghistory
 import pgtrigger
 from django.core.exceptions import ValidationError
 from django.db import models, transaction
-from django.db.models import Exists, OuterRef, Q
-from django.db.models.fields.json import KeyTransform
+from django.db.models import Exists, F, OuterRef, Q
+from django.db.models.fields.json import KeyTextTransform, KeyTransform
 from django.db.models.signals import post_delete, post_save
 from django.db.utils import InternalError
 from django.dispatch import receiver
@@ -17,9 +17,15 @@ from django.utils.functional import classproperty
 from django.utils.translation import gettext_lazy as _
 
 import shared.models.cached
-from shared.models.cve import AffectedProduct, CveRecord, Reference
-from shared.models.nix_evaluation import NixDerivation, NixMaintainer, TimeStampMixin
+from shared.models.cve import AffectedProduct, CveRecord, Reference, Version
+from shared.models.nix_evaluation import (
+    NixDerivation,
+    NixEvaluation,
+    NixMaintainer,
+    TimeStampMixin,
+)
 from shared.models.package import Package, PackageAttrpath
+from shared.package_clustering import cluster_packages
 
 
 class Overlay(models.Model):
@@ -70,21 +76,6 @@ class BulkValidationError(Exception):
         super().__init__(detail or "Some suggestions do not accept this operation")
 
 
-class SharedValueState(models.TextChoices):
-    """Whether a value shared by a whole selection is active or ignored on all of it."""
-
-    ACTIVE = "active"
-    IGNORED = "ignored"
-
-
-@dataclass(frozen=True)
-class SharedValue:
-    """A package attribute, maintainer or reference held in the same state by a whole selection."""
-
-    state: SharedValueState
-    value: Any
-
-
 @dataclass(frozen=True)
 class SharedState:
     """What a selection of suggestions has in common (see :meth:`shared_state`)."""
@@ -93,21 +84,22 @@ class SharedState:
     in_issue_draft: bool | None
     # Empty string when every suggestion holds no comment, None when they differ.
     comment: str | None
-    packages: list[SharedValue]
-    maintainers: list[SharedValue]
-    references: list[SharedValue]
+    packages: dict[str, dict]
+    maintainers: dict[str, dict]
+    url_references: dict[str, dict]
 
 
-class JSONObjectKeys(models.Func):
+class JSONObjectStatuses(models.Func):
     """
-    The keys of the JSON object nested under `path`, as a JSON array of strings.
+    The status of each entry of the JSON object nested under `path`, as a JSON object from keys to statuses.
 
-    Lets a query read which packages a cached payload holds without carrying back the
+    Lets a query read the status of the packages a cached payload holds without carrying back the
     packages themselves, which are an order of magnitude larger.
     """
 
-    function = "jsonb_path_query_array"
-    template = "%(function)s(%(expressions)s, '$.%(path)s.keyvalue().key')"
+    # Split the object into (key, entry) rows, keep each entry's status, and aggregate back into {key: status}.
+    # An empty or missing object gives {} rather than NULL.
+    template = "(SELECT coalesce(jsonb_object_agg(key, value -> 'status'), '{}') FROM jsonb_each(%(expressions)s -> '%(path)s'))"
 
     def __init__(self, expression: str, path: str, **extra: Any) -> None:
         super().__init__(
@@ -115,42 +107,43 @@ class JSONObjectKeys(models.Func):
         )
 
 
-def _shared_values(
-    per_suggestion: "list[tuple[dict, dict]]",
-    sort_key: "Callable[[Any], Any]",
-    merge: "Callable[[list[Any]], Any]" = lambda values: values[0],
-) -> "list[SharedValue]":
+class PackageStatusesWithoutAdded(JSONObjectStatuses):
     """
-    Keep the values every suggestion holds, in the same state (intersection).
+    The status of each cached package, leaving out those added by hand.
+    """
 
-    Each suggestion contributes its active values and its ignored values, keyed by
-    whatever identifies them. A value missing from one suggestion, or active in one and
-    ignored in another, belongs to neither intersection and is left out.
+    template = (
+        "(SELECT coalesce(jsonb_object_agg(key, value -> 'status'), '{}') FROM jsonb_each(%(expressions)s -> 'packages')"
+        " WHERE value -> 'added' IS DISTINCT FROM 'true'::jsonb)"
+    )
 
-    Only the key identifies a value, so the copies held by each suggestion may differ
+    def __init__(self, expression: str, **extra: Any) -> None:
+        super().__init__(expression, "packages", **extra)
+
+
+def _shared_entries(
+    per_suggestion: list[dict[str, dict]],
+    merge: Callable[[list[dict]], dict] = lambda entries: entries[0],
+) -> dict[str, dict]:
+    """
+    Keep the entries every suggestion holds, in the same state (intersection).
+
+    An entry missing from one suggestion, or with different statuses across suggestions, is left out.
+
+    Only the key identifies an entry, so the copies held by each suggestion may differ
     (a reference carries the name and tags it was given on that suggestion, a maintainer
     the handle known at the time). `merge` combines them into the one reported; by
     default, the first suggestion's copy.
     """
     if not per_suggestion:
-        return []
-
-    shared = []
-    for state, index in (
-        (SharedValueState.ACTIVE, 0),
-        (SharedValueState.IGNORED, 1),
-    ):
-        keys = set.intersection(
-            *(set(suggestion[index]) for suggestion in per_suggestion)
-        )
-        shared += [
-            SharedValue(
-                state=state,
-                value=merge([suggestion[index][key] for suggestion in per_suggestion]),
-            )
-            for key in keys
-        ]
-    return sorted(shared, key=lambda shared_value: sort_key(shared_value.value))
+        return {}
+    keys = set.intersection(*(set(suggestion) for suggestion in per_suggestion))
+    shared = {}
+    for key in keys:
+        entries = [suggestion[key] for suggestion in per_suggestion]
+        if len({entry["status"] for entry in entries}) == 1:
+            shared[key] = merge(entries)
+    return shared
 
 
 class CVEDerivationClusterProposalQuerySet(models.QuerySet):
@@ -190,6 +183,19 @@ class CVEDerivationClusterProposalQuerySet(models.QuerySet):
         auto), and published suggestions used as matching training labels.
         """
         return self.exclude(status=CVEDerivationClusterProposal.Status.PENDING)
+
+    def with_active_package(
+        self, attribute: str
+    ) -> "CVEDerivationClusterProposalQuerySet":
+        """
+        Suggestions where this package attribute is present and not ignored.
+        """
+        # Attributes contain dots, so the key path is built explicitly rather than with a `__` lookup.
+        status = KeyTextTransform(
+            "status",
+            KeyTransform(attribute, KeyTransform("packages", "cached__payload")),
+        )
+        return self.alias(package_status=status).filter(package_status="active")
 
     def with_affected_product(
         self, name: str, version: str | None = None
@@ -353,94 +359,78 @@ class CVEDerivationClusterProposalQuerySet(models.QuerySet):
         """
         What every selected suggestion has in common, to expose possible bulk operations.
 
-        Maintainers added by hand are left out: the only bulk maintainer operations
-        ignore and restore the maintainers a suggestion came with.
+        Packages and maintainers added by hand are left out: the only bulk package and maintainer
+        operations ignore and restore the ones a suggestion came with.
 
         Read from the cache as it stands without refreshing to stay cheap.
         """
         from shared.cache_suggestions import merge_url_references
 
-        def merge_references(refs: list[dict]) -> dict:
+        def merge_references(entries: list[dict]) -> dict:
+            refs = [entry["reference"] for entry in entries]
             merged = merge_url_references(
                 refs[0]["url"], ((r["name"], r["tags"]) for r in refs)
             )
-            return {**merged.model_dump(), "tags": sorted(merged.tags)}
+            return {
+                "reference": {**merged.model_dump(), "tags": sorted(merged.tags)},
+                "status": entries[0]["status"],
+            }
 
-        rows = list(
-            self.annotate(
-                payload_package_keys=JSONObjectKeys("cached__payload", "packages"),
-                payload_original_package_keys=JSONObjectKeys(
-                    "cached__payload", "original_packages"
-                ),
-                payload_maintainers=KeyTransform(
-                    "categorized_maintainers", "cached__payload"
-                ),
-                payload_references=KeyTransform(
-                    "categorized_url_references", "cached__payload"
-                ),
-            ).values_list(
-                "status",
-                "in_issue_draft",
-                "comment",
-                "payload_package_keys",
-                "payload_original_package_keys",
-                "payload_maintainers",
-                "payload_references",
-            )
+        rows = self.annotate(
+            payload_package_statuses=PackageStatusesWithoutAdded("cached__payload"),
+            payload_maintainers=KeyTransform("maintainers", "cached__payload"),
+            payload_references=KeyTransform("url_references", "cached__payload"),
+        ).values_list(
+            "status",
+            "in_issue_draft",
+            "comment",
+            "payload_package_statuses",
+            "payload_maintainers",
+            "payload_references",
         )
 
         statuses = set()
         drafts = set()
         comments = set()
-        packages: list[tuple[dict, dict]] = []
-        maintainers: list[tuple[dict, dict]] = []
-        references: list[tuple[dict, dict]] = []
+        packages: list[dict[str, dict]] = []
+        maintainers: list[dict[str, dict]] = []
+        references: list[dict[str, dict]] = []
         for (
             status,
             in_issue_draft,
             comment,
-            active_packages,
-            original_packages,
-            cat_maintainers,
-            cat_references,
+            package_statuses,
+            payload_maintainers,
+            payload_references,
         ) in rows:
             statuses.add(status)
             drafts.add(in_issue_draft)
             comments.add(comment or "")
             packages.append(
-                (
-                    {attribute: attribute for attribute in active_packages},
-                    {
-                        attribute: attribute
-                        for attribute in original_packages
-                        if attribute not in active_packages
-                    },
-                )
+                {
+                    attribute: {"status": package_status}
+                    for attribute, package_status in package_statuses.items()
+                }
             )
             maintainers.append(
-                (
-                    {m["github_id"]: m for m in cat_maintainers["active"]},
-                    {m["github_id"]: m for m in cat_maintainers["ignored"]},
-                )
+                {
+                    github_id: {
+                        "maintainer": entry["maintainer"],
+                        "status": entry["status"],
+                    }
+                    for github_id, entry in payload_maintainers.items()
+                    if entry["status"] != "added"
+                }
             )
-            references.append(
-                (
-                    {r["url"]: r for r in cat_references["active"]},
-                    {r["url"]: r for r in cat_references["ignored"]},
-                )
-            )
+            references.append(payload_references)
 
         return SharedState(
             status=next(iter(statuses)) if len(statuses) == 1 else None,
             in_issue_draft=next(iter(drafts)) if len(drafts) == 1 else None,
             comment=next(iter(comments)) if len(comments) == 1 else None,
-            packages=_shared_values(packages, sort_key=lambda v: v),
-            maintainers=_shared_values(maintainers, sort_key=lambda v: v["github"]),
-            references=_shared_values(
-                references,
-                sort_key=lambda v: v["url"],
-                merge=merge_references,
-            ),
+            packages=_shared_entries(packages),
+            maintainers=_shared_entries(maintainers),
+            url_references=_shared_entries(references, merge=merge_references),
         )
 
 
@@ -555,6 +545,17 @@ class CVEDerivationClusterProposal(TimeStampMixin):
         """Get all unique references from all containers of the CVE attached to this suggestion."""
         return list(Reference.objects.filter(container__cve=self.cve).distinct())
 
+    def affected_version_constraints(self) -> models.QuerySet[Version]:
+        """
+        All version constraints of the products affected by the suggestion's CVE.
+        Lazy, so it costs nothing unless used.
+        """
+        return Version.objects.filter(
+            Q(affectedproduct__package_name__isnull=False)
+            | Q(affectedproduct__product__isnull=False),
+            affectedproduct__container__cve=self.cve,
+        )
+
     @property
     def is_cache_stale(self) -> bool:
         return not getattr(self, "cached", None) or self.cached.is_stale
@@ -567,38 +568,166 @@ class CVEDerivationClusterProposal(TimeStampMixin):
             cache_suggestion(self)
             self.refresh_from_db()
 
+    def added_package_attributes(self) -> set[str]:
+        return {
+            overlay.package_attribute
+            for overlay in self.package_overlays.all()
+            if overlay.type == PackageOverlay.Type.ADDITIONAL
+        }
+
+    def _lock(self) -> None:
+        """
+        Wait for concurrent changes to this suggestion's links, such as a refresh, and read their outcome.
+        """
+        CVEDerivationClusterProposal.objects.select_for_update().get(pk=self.pk)
+        self.cached.refresh_from_db()
+
+    def link_added_packages(self, package_attributes: set[str]) -> set[str]:
+        """
+        Link the derivations of manually added packages from the latest evaluations.
+
+        Merges into the matcher's links, so each derivation has at most one link.
+        Returns the attributes that got links.
+        """
+        candidates = NixDerivation.objects.filter(
+            attribute__in=package_attributes,
+            parent_evaluation__in=NixEvaluation.objects.latest_completed_per_branch(),
+            metadata__isnull=False,
+        )
+        cluster_packages(candidates, update_packages=True)
+        # Clustering skips derivations another transaction is clustering at the same time.
+        # Read once, so concurrent clustering can't change the result halfway through.
+        derivations = dict(
+            candidates.filter(package_link__isnull=False).values_list("pk", "attribute")
+        )
+        links = {
+            link.derivation_id: link
+            for link in self.derivationclusterproposallink_set.filter(
+                derivation__in=derivations.keys()
+            )
+        }
+        for link in links.values():
+            link.provenance_flags |= ProvenanceFlags.MANUAL
+        DerivationClusterProposalLink.objects.bulk_update(
+            links.values(), ["provenance_flags"]
+        )
+        DerivationClusterProposalLink.objects.bulk_create(
+            DerivationClusterProposalLink(
+                proposal=self,
+                derivation_id=pk,
+                provenance_flags=ProvenanceFlags.MANUAL,
+            )
+            for pk in derivations
+            if pk not in links
+        )
+        self._sync_added_package_links()
+        return set(derivations.values())
+
+    def unlink_added_packages(self, package_attributes: set[str]) -> None:
+        """Remove the links of manually added packages, except those the matcher made too."""
+        links = self.derivationclusterproposallink_set.filter(
+            derivation__attribute__in=package_attributes
+        )
+        links.filter(provenance_flags=ProvenanceFlags.MANUAL).delete()
+        links.manual().update(
+            provenance_flags=F("provenance_flags").bitand(
+                (~ProvenanceFlags.MANUAL).value
+            )
+        )
+        self._sync_added_package_links()
+
+    def _sync_added_package_links(self) -> None:
+        """Mark exactly the packages with manually linked derivations as manually linked."""
+        packages = set(
+            self.derivationclusterproposallink_set.manual()
+            .filter(derivation__package_link__isnull=False)
+            .values_list("derivation__package_link__package_id", flat=True)
+        )
+        links = {link.package_id: link for link in self.package_links.all()}
+        for package_id, link in links.items():
+            if package_id in packages:
+                link.provenance_flags |= ProvenanceFlags.MANUAL
+            else:
+                link.provenance_flags &= ~ProvenanceFlags.MANUAL
+        PackageClusterProposalLink.objects.filter(
+            pk__in=[link.pk for link in links.values() if not link.provenance_flags]
+        ).delete()
+        PackageClusterProposalLink.objects.bulk_update(
+            [link for link in links.values() if link.provenance_flags],
+            ["provenance_flags"],
+        )
+        PackageClusterProposalLink.objects.bulk_create(
+            PackageClusterProposalLink(
+                proposal=self,
+                package_id=package_id,
+                provenance_flags=ProvenanceFlags.MANUAL,
+            )
+            for package_id in packages - links.keys()
+        )
+
     def check_ignore_packages(self, package_attributes: list[str]) -> None:
         """
         Raise unless all these packages can be ignored on this suggestion.
         """
-        original_packages = self.cached.payload["original_packages"]
+        packages = self.cached.payload["packages"]
+        overlay_types = dict(
+            self.package_overlays.filter(
+                package_attribute__in=package_attributes
+            ).values_list("package_attribute", "type")
+        )
+        matched = set(
+            self.derivationclusterproposallink_set.matched()
+            .filter(derivation__attribute__in=package_attributes)
+            .values_list("derivation__attribute", flat=True)
+        )
         errors = []
-        missing = [a for a in package_attributes if a not in original_packages]
+        # Only added, not found by the matcher: there is nothing to ignore.
+        added = [
+            a
+            for a in package_attributes
+            if overlay_types.get(a) == PackageOverlay.Type.ADDITIONAL
+            and a not in matched
+        ]
+        if added:
+            errors.append(
+                f"Packages were added manually, remove them instead: {', '.join(added)}"
+            )
+        missing = [
+            a for a in package_attributes if a not in packages and a not in added
+        ]
         if missing:
             errors.append(f"Packages not found in the suggestion: {', '.join(missing)}")
-        already_ignored = set(
-            self.package_overlays.filter(
-                package_attribute__in=package_attributes,
-                type=PackageOverlay.Type.IGNORED,
-            ).values_list("package_attribute", flat=True)
-        )
+        already_ignored = [
+            a
+            for a in package_attributes
+            if overlay_types.get(a) == PackageOverlay.Type.IGNORED
+        ]
         if already_ignored:
-            errors.append(
-                "Packages already ignored: "
-                + ", ".join(a for a in package_attributes if a in already_ignored)
-            )
+            errors.append(f"Packages already ignored: {', '.join(already_ignored)}")
         if errors:
             raise ValidationError({"package_attributes": errors})
 
     def ignore_packages(self, package_attributes: list[str]) -> None:
         """Ignore packages, updating the overlays and the cache."""
         with transaction.atomic():
+            self._lock()
             self.check_ignore_packages(package_attributes)
             package_ids = dict(
                 PackageAttrpath.objects.filter(
                     attrpath__in=package_attributes
                 ).values_list("attrpath", "package_id")
             )
+            # A package that was added manually and then found by the matcher on rematch is both.
+            # Ignoring it replaces the addition.
+            added = self.package_overlays.filter(
+                package_attribute__in=package_attributes,
+                type=PackageOverlay.Type.ADDITIONAL,
+            )
+            replaced = {overlay.package_attribute for overlay in added}
+            self.unlink_added_packages(replaced)
+            for overlay in added:
+                overlay.type = PackageOverlay.Type.IGNORED
+                overlay.save(update_fields=["type"])
             for package_attribute in package_attributes:
                 self.package_overlays.get_or_create(
                     package_attribute=package_attribute,
@@ -607,7 +736,11 @@ class CVEDerivationClusterProposal(TimeStampMixin):
                         "package_id": package_ids[package_attribute],
                     },
                 )
-            self._recompute_package_cache()
+            if replaced:
+                # Unlinking may have dropped derivations the matcher did not find.
+                self._rebuild_package_cache()
+            else:
+                self._recompute_package_cache()
 
     def check_restore_packages(self, package_attributes: list[str]) -> None:
         """
@@ -631,6 +764,7 @@ class CVEDerivationClusterProposal(TimeStampMixin):
     def restore_packages(self, package_attributes: list[str]) -> None:
         """Restore previously ignored packages."""
         with transaction.atomic():
+            self._lock()
             self.check_restore_packages(package_attributes)
             self.package_overlays.filter(
                 package_attribute__in=package_attributes,
@@ -638,40 +772,229 @@ class CVEDerivationClusterProposal(TimeStampMixin):
             ).delete()
             self._recompute_package_cache()
 
+    def check_add_packages(self, package_attributes: list[str]) -> None:
+        """
+        Raise unless all these packages can be manually added to this suggestion.
+        """
+        packages = self.cached.payload["packages"]
+        errors = []
+        # Like the matcher, which leaves them out.
+        tests = [a for a in package_attributes if a.startswith("tests.")]
+        if tests:
+            errors.append(
+                "Test derivations never represent software to be distributed: "
+                + ", ".join(tests)
+            )
+        original = [
+            a for a in package_attributes if a in packages and not packages[a]["added"]
+        ]
+        if original:
+            errors.append(
+                f"Packages already part of the suggestion: {', '.join(original)}"
+            )
+        overlay_types = dict(
+            self.package_overlays.filter(
+                package_attribute__in=package_attributes
+            ).values_list("package_attribute", "type")
+        )
+        already_added = [
+            a
+            for a in package_attributes
+            if overlay_types.get(a) == PackageOverlay.Type.ADDITIONAL
+        ]
+        shown = [a for a in already_added if a in packages]
+        if shown:
+            errors.append(f"Packages already added: {', '.join(shown)}")
+        hidden = [a for a in already_added if a not in packages]
+        if hidden:
+            errors.append(
+                f"Packages already added, currently not in any tracked channel: {', '.join(hidden)}"
+            )
+        available = set(
+            NixDerivation.objects.filter(
+                attribute__in=package_attributes,
+                parent_evaluation__in=NixEvaluation.objects.latest_completed_per_branch(),
+                metadata__isnull=False,
+            ).values_list("attribute", flat=True)
+        )
+        unavailable = [
+            a
+            for a in package_attributes
+            if a not in available and a not in already_added and a not in tests
+        ]
+        if unavailable:
+            errors.append(f"Not in any tracked channel: {', '.join(unavailable)}")
+        if errors:
+            raise ValidationError({"package_attributes": errors})
+
+    def add_packages(self, package_attributes: list[str]) -> None:
+        """Manually add packages, updating the overlays and the cache."""
+        with transaction.atomic():
+            self._lock()
+            self.check_add_packages(package_attributes)
+            linked = self.link_added_packages(set(package_attributes))
+            if unlinked := [a for a in package_attributes if a not in linked]:
+                raise ValidationError(
+                    {
+                        "package_attributes": "Packages are being processed, try again later: "
+                        + ", ".join(unlinked)
+                    }
+                )
+            # Linking clustered the derivations, which recorded their attribute paths.
+            package_ids = dict(
+                PackageAttrpath.objects.filter(
+                    attrpath__in=package_attributes
+                ).values_list("attrpath", "package_id")
+            )
+            # An ignored package the matcher no longer finds can't be restored, only added again.
+            ignored = {
+                overlay.package_attribute: overlay
+                for overlay in self.package_overlays.filter(
+                    package_attribute__in=package_attributes,
+                    type=PackageOverlay.Type.IGNORED,
+                )
+            }
+            # One by one rather than `bulk_create()`, so the signals record activity log events.
+            for package_attribute in dict.fromkeys(package_attributes):
+                if overlay := ignored.get(package_attribute):
+                    overlay.type = PackageOverlay.Type.ADDITIONAL
+                    overlay.package_id = package_ids[package_attribute]
+                    overlay.save(update_fields=["type", "package"])
+                else:
+                    self.package_overlays.create(
+                        package_attribute=package_attribute,
+                        type=PackageOverlay.Type.ADDITIONAL,
+                        package_id=package_ids[package_attribute],
+                    )
+            self._rebuild_package_cache()
+
+    def check_remove_packages(self, package_attributes: list[str]) -> None:
+        """
+        Raise unless all these packages can be removed from this suggestion.
+        """
+        added = set(
+            self.package_overlays.filter(
+                package_attribute__in=package_attributes,
+                type=PackageOverlay.Type.ADDITIONAL,
+            ).values_list("package_attribute", flat=True)
+        )
+        not_added = [a for a in package_attributes if a not in added]
+        if not_added:
+            raise ValidationError(
+                {
+                    "package_attributes": "Packages were not added manually: "
+                    + ", ".join(not_added)
+                }
+            )
+
+    def remove_packages(self, package_attributes: list[str]) -> None:
+        """Remove manually added packages."""
+        with transaction.atomic():
+            self._lock()
+            self.check_remove_packages(package_attributes)
+            self.package_overlays.filter(
+                package_attribute__in=package_attributes,
+                type=PackageOverlay.Type.ADDITIONAL,
+            ).delete()
+            self.unlink_added_packages(set(package_attributes))
+            self._rebuild_package_cache()
+
     def _recompute_package_cache(self) -> None:
-        """Recompute the cached `packages` and `categorized_maintainers` from
-        the current set of package overlays."""
+        """
+        Recompute the status of cached packages and maintainers from the current overlays.
+        """
         from shared.cache_suggestions import (
             CachedSuggestion,
-            apply_package_overlays,
             categorize_maintainers,
+            categorize_packages,
         )
 
-        self.cached.payload["packages"] = apply_package_overlays(
-            self.cached.payload["original_packages"],
-            self.package_overlays.all(),
+        packages = categorize_packages(
+            {
+                attribute: CachedSuggestion.Package.model_validate(entry["package"])
+                for attribute, entry in self.cached.payload["packages"].items()
+            },
+            # Not `self.package_overlays.all()`, which could return stale prefetched overlays.
+            PackageOverlay.objects.filter(suggestion=self),
         )
-        original_packages = {
-            k: CachedSuggestion.Package.model_validate(v)
-            for k, v in self.cached.payload["original_packages"].items()
+        maintainer_details = {
+            int(github_id): CachedSuggestion.Maintainer.model_validate(
+                entry["maintainer"]
+            )
+            for github_id, entry in self.cached.payload["maintainers"].items()
         }
-        active_packages = {
-            k: CachedSuggestion.Package.model_validate(v)
-            for k, v in self.cached.payload["packages"].items()
+        maintainers = categorize_maintainers(
+            packages,
+            self.maintainer_overlays.select_related("maintainer"),
+            maintainer_details,
+        )
+        self.cached.payload["packages"] = {
+            attribute: entry.model_dump(mode="json")
+            for attribute, entry in packages.items()
         }
-        self.cached.payload["categorized_maintainers"] = categorize_maintainers(
-            original_packages,
-            active_packages,
-            self.maintainer_overlays.all(),
-        ).model_dump()
+        self.cached.payload["maintainers"] = {
+            str(github_id): entry.model_dump(mode="json")
+            for github_id, entry in maintainers.items()
+        }
         self.cached.save()
+
+    def _rebuild_package_cache(self) -> None:
+        """
+        Rebuild the cached packages, their maintainers and attribute groups from the current links and overlays.
+        Unlike `_recompute_package_cache`, this picks up packages whose links changed.
+        """
+        from shared.cache_suggestions import (
+            categorize_maintainers,
+            grouped_attributes,
+            linked_derivations,
+            maintainer_details,
+            suggestion_packages,
+            unavailable_packages,
+        )
+
+        derivations = linked_derivations(self)
+        packages = suggestion_packages(
+            self, list(self.affected_version_constraints()), derivations
+        )
+        maintainers = categorize_maintainers(
+            packages,
+            self.maintainer_overlays.select_related("maintainer"),
+            maintainer_details(derivations),
+        )
+        self.cached.payload["packages"] = {
+            attribute: entry.model_dump(mode="json")
+            for attribute, entry in packages.items()
+        }
+        self.cached.payload["unavailable_packages"] = unavailable_packages(
+            self, packages
+        )
+        self.cached.payload["maintainers"] = {
+            str(github_id): entry.model_dump(mode="json")
+            for github_id, entry in maintainers.items()
+        }
+        # Added packages are among the linked derivations.
+        self.cached.payload["attribute_package_groups"] = [
+            group.model_dump(mode="json") for group in grouped_attributes(derivations)
+        ]
+        self.cached.save()
+
+    def _cached_entry(
+        self, kind: str, key: str | int, status: str, field: str, error: str
+    ) -> dict:
+        """
+        The cached entry of this kind (`maintainers`, `url_references`) under `key`, which must have `status`.
+        Otherwise raise `error` for the request `field`.
+        """
+        entry = self.cached.payload[kind].get(str(key))
+        if entry is None or entry["status"] != status:
+            raise ValidationError({field: error})
+        return entry
 
     def check_ignore_reference(self, reference_url: str) -> None:
         """
         Raise unless this URL reference can be ignored on this suggestion.
         """
-        cat_refs = self.cached.payload["categorized_url_references"]
-        if not any(r["url"] == reference_url for r in cat_refs["original"]):
+        if reference_url not in self.cached.payload["url_references"]:
             raise ValidationError(
                 {"reference_url": "Reference not found in the suggestion"}
             )
@@ -679,35 +1002,40 @@ class CVEDerivationClusterProposal(TimeStampMixin):
             reference_url=reference_url, type=ReferenceUrlOverlay.Type.IGNORED
         ).exists():
             raise ValidationError({"reference_url": "Reference is already ignored"})
+        self._cached_entry(
+            "url_references",
+            reference_url,
+            "active",
+            "reference_url",
+            "Reference is already ignored",
+        )
 
     def ignore_reference(self, reference_url: str) -> None:
         """Ignore a URL reference, updating the overlay and the cache."""
         with transaction.atomic():
             self.check_ignore_reference(reference_url)
-            cat_refs = self.cached.payload["categorized_url_references"]
-            ref = next(r for r in cat_refs["original"] if r["url"] == reference_url)
+            entry = self.cached.payload["url_references"][reference_url]
             self.reference_url_overlays.get_or_create(
                 reference_url=reference_url,
                 defaults={
-                    "deduplicated_name": ref["name"],
+                    "deduplicated_name": entry["reference"]["name"],
                     "type": ReferenceUrlOverlay.Type.IGNORED,
                 },
             )
-            cat_refs["active"] = [
-                r for r in cat_refs["active"] if r["url"] != reference_url
-            ]
-            cat_refs["ignored"].append(ref)
+            entry["status"] = "ignored"
             self.cached.save()
 
     def check_restore_reference(self, reference_url: str) -> None:
         """
         Raise unless this URL reference can be restored on this suggestion.
         """
-        cat_refs = self.cached.payload["categorized_url_references"]
-        if not any(r["url"] == reference_url for r in cat_refs["ignored"]):
-            raise ValidationError(
-                {"reference_url": "Reference not found in ignored references"}
-            )
+        self._cached_entry(
+            "url_references",
+            reference_url,
+            "ignored",
+            "reference_url",
+            "Reference not found in ignored references",
+        )
         if not self.reference_url_overlays.filter(
             reference_url=reference_url, type=ReferenceUrlOverlay.Type.IGNORED
         ).exists():
@@ -719,24 +1047,26 @@ class CVEDerivationClusterProposal(TimeStampMixin):
         """Restore a previously ignored URL reference."""
         with transaction.atomic():
             self.check_restore_reference(reference_url)
-            cat_refs = self.cached.payload["categorized_url_references"]
-            ref = next(r for r in cat_refs["ignored"] if r["url"] == reference_url)
-            overlay = self.reference_url_overlays.get(
+            self.reference_url_overlays.filter(
                 reference_url=reference_url, type=ReferenceUrlOverlay.Type.IGNORED
-            )
-            overlay.delete()
-            cat_refs["ignored"] = [
-                r for r in cat_refs["ignored"] if r["url"] != reference_url
-            ]
-            cat_refs["active"].append(ref)
+            ).delete()
+            self.cached.payload["url_references"][reference_url]["status"] = "active"
             self.cached.save()
+
+    def _original_maintainer(self, github_id: int) -> dict | None:
+        """
+        The cached entry of this maintainer, unless absent or added by hand.
+        """
+        entry = self.cached.payload["maintainers"].get(str(github_id))
+        if entry is None or entry["status"] == "added":
+            return None
+        return entry
 
     def check_ignore_maintainer(self, github_id: int) -> None:
         """
         Raise unless this maintainer can be ignored on this suggestion.
         """
-        cat_maintainers = self.cached.payload["categorized_maintainers"]
-        if not any(m["github_id"] == github_id for m in cat_maintainers["original"]):
+        if self._original_maintainer(github_id) is None:
             raise ValidationError(
                 {"github_id": "Maintainer not found in original maintainers"}
             )
@@ -744,15 +1074,18 @@ class CVEDerivationClusterProposal(TimeStampMixin):
             maintainer__github_id=github_id, type=MaintainerOverlay.Type.IGNORED
         ).exists():
             raise ValidationError({"github_id": "Maintainer is already ignored"})
+        self._cached_entry(
+            "maintainers",
+            github_id,
+            "active",
+            "github_id",
+            "Maintainer is already ignored",
+        )
 
     def ignore_maintainer(self, github_id: int) -> None:
         """Ignore a maintainer, updating the overlay and the cache."""
         with transaction.atomic():
             self.check_ignore_maintainer(github_id)
-            cat_maintainers = self.cached.payload["categorized_maintainers"]
-            maintainer_data = next(
-                m for m in cat_maintainers["original"] if m["github_id"] == github_id
-            )
             maintainer = NixMaintainer.objects.get(github_id=github_id)
             edit, created = self.maintainer_overlays.get_or_create(
                 maintainer=maintainer,
@@ -761,21 +1094,20 @@ class CVEDerivationClusterProposal(TimeStampMixin):
             if not created and edit.type != MaintainerOverlay.Type.IGNORED:
                 edit.type = MaintainerOverlay.Type.IGNORED
                 edit.save()
-            cat_maintainers["active"] = [
-                m for m in cat_maintainers["active"] if m["github_id"] != github_id
-            ]
-            cat_maintainers["ignored"].append(maintainer_data)
+            self.cached.payload["maintainers"][str(github_id)]["status"] = "ignored"
             self.cached.save()
 
     def check_restore_maintainer(self, github_id: int) -> None:
         """
         Raise unless this maintainer can be restored on this suggestion.
         """
-        cat_maintainers = self.cached.payload["categorized_maintainers"]
-        if not any(m["github_id"] == github_id for m in cat_maintainers["ignored"]):
-            raise ValidationError(
-                {"github_id": "Maintainer not found in ignored maintainers"}
-            )
+        self._cached_entry(
+            "maintainers",
+            github_id,
+            "ignored",
+            "github_id",
+            "Maintainer not found in ignored maintainers",
+        )
         if not self.maintainer_overlays.filter(
             maintainer__github_id=github_id, type=MaintainerOverlay.Type.IGNORED
         ).exists():
@@ -787,19 +1119,18 @@ class CVEDerivationClusterProposal(TimeStampMixin):
         """Restore a previously ignored maintainer."""
         with transaction.atomic():
             self.check_restore_maintainer(github_id)
-            cat_maintainers = self.cached.payload["categorized_maintainers"]
-            maintainer_data = next(
-                m for m in cat_maintainers["ignored"] if m["github_id"] == github_id
-            )
-            overlay = self.maintainer_overlays.get(
+            self.maintainer_overlays.filter(
                 maintainer__github_id=github_id, type=MaintainerOverlay.Type.IGNORED
-            )
-            overlay.delete()
-            cat_maintainers["ignored"] = [
-                m for m in cat_maintainers["ignored"] if m["github_id"] != github_id
-            ]
-            cat_maintainers["active"].append(maintainer_data)
+            ).delete()
+            self.cached.payload["maintainers"][str(github_id)]["status"] = "active"
             self.cached.save()
+
+    def _is_original_maintainer(self, github_handle: str) -> bool:
+        return any(
+            entry["status"] != "added"
+            and entry["maintainer"]["github"] == github_handle
+            for entry in self.cached.payload["maintainers"].values()
+        )
 
     def add_maintainer(self, github_handle: str) -> NixMaintainer:
         """Manually add a maintainer that is not part of the original maintainers."""
@@ -809,8 +1140,7 @@ class CVEDerivationClusterProposal(TimeStampMixin):
         # FIXME(@fricklerhandwerk): Extract applicaton-specific GitHub-related logic into separate module.
         from shared.github import fetch_user_info
 
-        cat_maintainers = self.cached.payload["categorized_maintainers"]
-        if any(m["github"] == github_handle for m in cat_maintainers["original"]):
+        if self._is_original_maintainer(github_handle):
             raise ValidationError({"github_handle": "Already a maintainer"})
 
         maintainer = NixMaintainer.objects.filter(github=github_handle).first()
@@ -830,7 +1160,8 @@ class CVEDerivationClusterProposal(TimeStampMixin):
             )
 
         with transaction.atomic():
-            if any(m["github"] == github_handle for m in cat_maintainers["original"]):
+            # The handle may have resolved to an original maintainer known under another handle.
+            if self._original_maintainer(maintainer.github_id) is not None:
                 raise ValidationError({"github_handle": "Already a maintainer"})
 
             edit, created = self.maintainer_overlays.get_or_create(
@@ -841,10 +1172,11 @@ class CVEDerivationClusterProposal(TimeStampMixin):
                 edit.type = MaintainerOverlay.Type.ADDITIONAL
                 edit.save()
 
-            if not any(
-                m["github_id"] == maintainer.github_id for m in cat_maintainers["added"]
-            ):
-                cat_maintainers["added"].append(to_dict(maintainer))
+            self.cached.payload["maintainers"][str(maintainer.github_id)] = {
+                "maintainer": to_dict(maintainer),
+                "status": "added",
+                "orphan": False,
+            }
             self.cached.save()
 
         return maintainer
@@ -852,16 +1184,13 @@ class CVEDerivationClusterProposal(TimeStampMixin):
     def delete_maintainer(self, github_id: int) -> None:
         """Delete a maintainer that was manually added."""
         with transaction.atomic():
-            cat_maintainers = self.cached.payload["categorized_maintainers"]
-            maintainer_data = next(
-                (m for m in cat_maintainers["added"] if m["github_id"] == github_id),
-                None,
+            self._cached_entry(
+                "maintainers",
+                github_id,
+                "added",
+                "github_id",
+                "Only manually added maintainers can be deleted",
             )
-            if maintainer_data is None:
-                raise ValidationError(
-                    {"github_id": "Only manually added maintainers can be deleted"}
-                )
-
             overlay = self.maintainer_overlays.filter(
                 maintainer__github_id=github_id, type=MaintainerOverlay.Type.ADDITIONAL
             ).first()
@@ -871,9 +1200,7 @@ class CVEDerivationClusterProposal(TimeStampMixin):
                 )
 
             overlay.delete()
-            cat_maintainers["added"] = [
-                m for m in cat_maintainers["added"] if m["github_id"] != github_id
-            ]
+            del self.cached.payload["maintainers"][str(github_id)]
             self.cached.save()
 
     def set_comment(self, comment: str | None) -> None:
@@ -1058,6 +1385,8 @@ class MaintainerOverlay(Overlay):
 @pghistory.track(
     pghistory.ManualEvent("package.restore"),
     pghistory.ManualEvent("package.ignore"),
+    pghistory.ManualEvent("package.add"),
+    pghistory.ManualEvent("package.delete"),
     attrs={
         "package": models.ForeignKey(
             Package,
@@ -1131,12 +1460,19 @@ def track_package_overlay_save(
     sender: type[PackageOverlay],
     instance: PackageOverlay,
     created: bool,
+    update_fields: frozenset[str] | None = None,
     **kwargs: Any,
 ) -> None:
-    if created:
+    # An addition turns into an ignore when the matcher finds the package too, see `ignore_packages()`.
+    if created or (update_fields and "type" in update_fields):
+        label = (
+            "package.add"
+            if instance.type == PackageOverlay.Type.ADDITIONAL
+            else "package.ignore"
+        )
         pghistory.create_event(
             obj=instance,
-            label="package.ignore",
+            label=label,
         )
 
 
@@ -1144,9 +1480,14 @@ def track_package_overlay_save(
 def track_package_overlay_delete(
     sender: type[PackageOverlay], instance: PackageOverlay, **kwargs: Any
 ) -> None:
+    label = (
+        "package.delete"
+        if instance.type == PackageOverlay.Type.ADDITIONAL
+        else "package.restore"
+    )
     pghistory.create_event(
         obj=instance,
-        label="package.restore",
+        label=label,
     )
 
 
@@ -1220,6 +1561,20 @@ class ProvenanceFlags(IntFlag, boundary=STRICT):
     # Whether the hardware constraint is matched for this derivation.
     HARDWARE_CONSTRAINT_INRANGE = 1 << 4
     KERNEL_CONSTRAINT_INRANGE = 1 << 5
+    # Linked because a user added the package, not by the matcher.
+    MANUAL = 1 << 8
+
+
+class ProvenanceQuerySet(models.QuerySet):
+    def manual(self) -> "ProvenanceQuerySet":
+        """Links to packages added by a user."""
+        return self.annotate(
+            manual_flag=F("provenance_flags").bitand(ProvenanceFlags.MANUAL.value)
+        ).exclude(manual_flag=0)
+
+    def matched(self) -> "ProvenanceQuerySet":
+        """Links the matcher made, possibly to packages also added by a user."""
+        return self.exclude(provenance_flags=ProvenanceFlags.MANUAL)
 
 
 class DerivationClusterProposalLink(models.Model):
@@ -1235,6 +1590,16 @@ class DerivationClusterProposalLink(models.Model):
     # we probably want to add a fancy check here.
     provenance_flags = models.IntegerField()
 
+    objects = ProvenanceQuerySet.as_manager()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["proposal", "derivation"],
+                name="unique_derivation_per_proposal",
+            )
+        ]
+
 
 class PackageClusterProposalLink(models.Model):
     proposal = models.ForeignKey(
@@ -1248,6 +1613,8 @@ class PackageClusterProposalLink(models.Model):
         related_name="cve_links",
     )
     provenance_flags = models.IntegerField()
+
+    objects = ProvenanceQuerySet.as_manager()
 
     class Meta:
         constraints = [

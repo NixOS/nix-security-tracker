@@ -26,9 +26,9 @@ export function IssueDetail() {
 
   if (isError) {
     if (error instanceof ApiError && error.status === 404) {
-      return <p className="rounded box bg-red-light">Issue not found.</p>;
+      return <p className="rounded box bg-faint-red">Issue not found.</p>;
     }
-    return <p className="rounded box bg-red-light">Failed to load issue.</p>;
+    return <p className="rounded box bg-faint-red">Failed to load issue.</p>;
   }
 
   if (!data) {

@@ -23,7 +23,7 @@ export function FilterPill({ icon: Icon, active, clearLabel, onClear, testId, ch
   return (
     <div
       className={cx(
-        "row centered gap-small bg-gray-light rounded-full",
+        "row centered gap-small bg-faint-gray rounded-full",
         styles.pill,
         active && "bg-nixos-blue text-white",
       )}
