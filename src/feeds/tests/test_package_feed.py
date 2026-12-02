@@ -2,6 +2,7 @@ from collections.abc import Callable
 from datetime import timedelta
 from xml.etree import ElementTree
 
+import pytest
 from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
@@ -33,6 +34,25 @@ def test_feed_known_package_succeeds(
     )
     assert response.status_code == 200
     assert "application/atom+xml" in response["Content-Type"]
+
+
+@pytest.mark.xfail(strict=True, reason="proxy scheme header is not trusted")
+def test_feed_links_follow_forwarded_scheme(
+    client: Client,
+    cached_suggestion: CVEDerivationClusterProposal,
+    drv: NixDerivation,
+) -> None:
+    response = client.get(
+        reverse("feeds:package_feed", kwargs={"package_name": drv.attribute}),
+        headers={"X-Forwarded-Proto": "https"},
+    )
+    feed = ElementTree.fromstring(response.content)
+    hrefs = [
+        link.attrib["href"]
+        for link in feed.iterfind(".//{http://www.w3.org/2005/Atom}link")
+    ]
+    assert hrefs
+    assert all(href.startswith("https://") for href in hrefs)
 
 
 def test_feed_contains_creation_event(
