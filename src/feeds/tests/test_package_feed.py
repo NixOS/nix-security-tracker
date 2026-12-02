@@ -2,7 +2,6 @@ from collections.abc import Callable
 from datetime import timedelta
 from xml.etree import ElementTree
 
-import pytest
 from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
@@ -36,7 +35,6 @@ def test_feed_known_package_succeeds(
     assert "application/atom+xml" in response["Content-Type"]
 
 
-@pytest.mark.xfail(strict=True, reason="proxy scheme header is not trusted")
 def test_feed_links_follow_forwarded_scheme(
     client: Client,
     cached_suggestion: CVEDerivationClusterProposal,

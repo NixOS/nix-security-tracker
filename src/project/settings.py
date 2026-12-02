@@ -646,6 +646,8 @@ if VITE_DEV_SERVER_PORT is None:  # noqa: F821 # pyright: ignore [reportUndefine
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
+SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+
 # This will be synced with GH_COMMITTERS_TEAM in GH_ORGANIZATION.
 DB_COMMITTERS_TEAM = "committers"
 # This will be synced with GH_SECURITY_TEAM in GH_ORGANIZATION
