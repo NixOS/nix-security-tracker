@@ -9,6 +9,7 @@ type Props = {
   viewToggle: ComponentChildren;
   /** Purely visual: dashed instead of solid border, e.g. for dimmed/filtered-out items. */
   dashed?: boolean;
+  id?: string;
   testId?: string;
   /** Accessible description of the card, e.g. why it is dashed. */
   description?: string;
@@ -23,6 +24,7 @@ export function LegendCard({
   legend,
   viewToggle,
   dashed = false,
+  id,
   testId,
   description,
   children,
@@ -39,6 +41,7 @@ export function LegendCard({
       border={dashed ? "dashed" : "solid"}
       shadow={!dashed}
       rounded
+      id={id}
       testId={testId}
       description={description}
     >
