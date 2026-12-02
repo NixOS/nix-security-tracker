@@ -22,6 +22,8 @@
 .withTop {
   padding-top: calc(var(--slot-height) / 2 + var(--space-xs));
   margin-top: calc(var(--slot-height) / 2);
+  /* Scrolling to the frame keeps its overhanging slots in view. */
+  scroll-margin-top: calc(var(--slot-height) / 2 + var(--space-s));
 }
 
 .withBottom {
