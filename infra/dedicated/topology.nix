@@ -112,7 +112,7 @@ rec {
     };
     support = {
       id = 12;
-      enable = false;
+      enable = true;
       hostName = "support";
       cpus = 2;
       memory = "6G";
