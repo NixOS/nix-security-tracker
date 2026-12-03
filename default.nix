@@ -68,8 +68,34 @@ rec {
   # NixOS systems for deployment, see infra/deploy.sh
   staging = nixos ./infra/staging.nix { };
   production = nixos ./infra/production.nix { };
-  # The dedicated host. As in NixOps, it gets the whole network as a module argument (`topology`).
-  dedicated-host = nixos ./infra/dedicated { topology = import ./infra/dedicated/topology.nix; };
+  # The dedicated host and its guests. As in NixOps, every machine gets the whole network as a
+  # module argument (`topology`), and each guest also gets its own entry in it (`guest`).
+  dedicated-host = nixos ./infra/dedicated { topology = dedicated-topology; };
+  dedicated-production = dedicated-guest "production";
+  dedicated-staging = dedicated-guest "staging";
+  dedicated-support = dedicated-guest "support";
+  # Scripts that install the guests from the host.
+  dedicated-install =
+    builtins.mapAttrs
+      (
+        name: system:
+        pkgs.callPackage ./infra/dedicated/install.nix {
+          inherit system;
+          guest = dedicated-topology.guests.${name};
+        }
+      )
+      {
+        production = dedicated-production;
+        staging = dedicated-staging;
+        support = dedicated-support;
+      };
+  dedicated-topology = import ./infra/dedicated/topology.nix;
+  dedicated-guest =
+    name:
+    nixos ./infra/dedicated/guests/${name}.nix {
+      topology = dedicated-topology;
+      guest = dedicated-topology.guests.${name};
+    };
   nixos =
     configuration: specialArgs:
     import (pkgs.path + "/nixos/lib/eval-config.nix") {
