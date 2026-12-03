@@ -1,17 +1,14 @@
-import type { LucideIcon } from "lucide-preact";
 import type { ComponentChildren } from "preact";
 import type { SuggestionStatusEnum, Suggestion as SuggestionType } from "@/api/generated/models";
 import { AffectedProductsTree } from "./AffectedProductsTree";
 import { CategorizedMaintainersList } from "./CategorizedMaintainersList";
 import { CategorizedPackagesList } from "./CategorizedPackagesList";
 import { CategorizedReferencesList } from "./CategorizedReferencesList";
-import { SUGGESTION_SECTION_HEADINGS, type SuggestionSectionId } from "./SuggestionSectionHeadings";
+import type { SuggestionSectionId } from "./SuggestionSectionHeadings";
 import { hasOriginalMaintainers } from "./suggestionItems";
 
 export type SuggestionSection = {
   value: SuggestionSectionId;
-  label: string;
-  icon: LucideIcon;
   content: ComponentChildren;
 };
 
@@ -23,7 +20,7 @@ export function isSuggestionEditable(status: SuggestionStatusEnum): boolean {
 }
 
 function section(value: SuggestionSectionId, content: ComponentChildren): SuggestionSection {
-  return { value, ...SUGGESTION_SECTION_HEADINGS[value], content };
+  return { value, content };
 }
 
 /**

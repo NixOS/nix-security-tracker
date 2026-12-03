@@ -71,23 +71,6 @@ def test_list_wide_toggle_switches_to_compact(
     expect(card.get_by_role("heading", name="Maintainers", exact=True)).to_have_count(0)
 
 
-def test_list_wide_toggle_switches_to_tabs(
-    live_server: LiveServer,
-    page: Page,
-    cached_suggestion: CVEDerivationClusterProposal,
-) -> None:
-    """Picking "Tabs" shows a tab list covering the suggestion's populated sections."""
-    page.goto(live_server.url + SUGGESTION_LIST)
-    page.get_by_test_id("suggestion-view-toggle").get_by_role(
-        "button", name="Tabs"
-    ).click()
-
-    tabs = page.get_by_test_id(f"suggestion-{cached_suggestion.pk}-tabs")
-    expect(tabs).to_be_visible()
-    expect(tabs.get_by_role("tab", name="Matching in Nixpkgs")).to_be_visible()
-    expect(tabs.get_by_role("tab", name="Maintainers")).to_be_visible()
-
-
 def test_per_suggestion_override_only_affects_that_suggestion(
     live_server: LiveServer,
     page: Page,
@@ -144,7 +127,7 @@ def test_filter_mismatch_collapsed_suggestion_can_be_unfolded(
     ).to_be_visible()
 
 
-def test_suggestion_detail_own_toggle_switches_to_tabs(
+def test_suggestion_detail_own_toggle_switches_to_collapsed(
     live_server: LiveServer,
     page: Page,
     cached_suggestion: CVEDerivationClusterProposal,
@@ -152,9 +135,9 @@ def test_suggestion_detail_own_toggle_switches_to_tabs(
     """On the detail page, the suggestion's own toggle switches its view."""
     page.goto(live_server.url + SUGGESTION_DETAIL + f"/{cached_suggestion.pk}")
     page.get_by_test_id(f"suggestion-{cached_suggestion.pk}-view-toggle").get_by_role(
-        "button", name="Tabs"
+        "button", name="Collapsed"
     ).click()
 
     expect(
-        page.get_by_test_id(f"suggestion-{cached_suggestion.pk}-tabs")
+        page.get_by_test_id(f"suggestion-{cached_suggestion.pk}-collapsed")
     ).to_be_visible()

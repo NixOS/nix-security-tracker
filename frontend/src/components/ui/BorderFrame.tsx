@@ -17,6 +17,7 @@ type Props = {
   /** Accessible description of the frame, e.g. why it is dimmed. */
   description?: string;
   as?: "article" | "section" | "div";
+  id?: string;
   testId?: string;
   children: ComponentChildren;
 };
@@ -34,6 +35,7 @@ export function BorderFrame({
   labelledBy,
   description,
   as: Tag = "div",
+  id,
   testId,
   children,
 }: Props) {
@@ -52,6 +54,7 @@ export function BorderFrame({
 
   return (
     <Tag
+      id={id}
       className={className}
       aria-labelledby={labelledBy}
       aria-description={description}

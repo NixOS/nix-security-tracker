@@ -1,5 +1,5 @@
 import { ShieldIcon } from "lucide-preact";
-import { useState } from "preact/hooks";
+import { useLayoutEffect, useState } from "preact/hooks";
 import { Link } from "wouter-preact";
 import type { Suggestion as SuggestionType } from "@/api/generated/models";
 import { ExternalLink } from "@/components/ui/ExternalLink";
@@ -17,7 +17,6 @@ import { SeverityBadge } from "./SeverityBadge";
 import { SuggestionCompactBody } from "./SuggestionCompactBody";
 import { SuggestionDetailedBody } from "./SuggestionDetailedBody";
 import { SuggestionStatus } from "./SuggestionStatus";
-import { SuggestionTabsBody } from "./SuggestionTabsBody";
 import { SuggestionViewToggle } from "./SuggestionViewToggle";
 import { suggestionStatusIcon } from "./suggestionStatusIcon";
 
@@ -46,6 +45,18 @@ export function Suggestion({
     allowViewModeClear,
   );
   const [activityLogOpen, setActivityLogOpen] = useState(false);
+  const elementId = `suggestion-${id}`;
+  const forcedCollapsed = Boolean(dimmedReason) && viewMode === "collapsed";
+
+  // When an edit makes a long suggestion collapse while the user is scrolled into it, bring it back into view.
+  // Otherwise the page shrinks under the user, who ends up in the middle of the next suggestion.
+  useLayoutEffect(() => {
+    if (!forcedCollapsed) return;
+    const element = document.getElementById(elementId);
+    if (element && element.getBoundingClientRect().top < 0) {
+      element.scrollIntoView({ block: "start" });
+    }
+  }, [forcedCollapsed, elementId]);
 
   const nvdUrl = `https://nvd.nist.gov/vuln/detail/${encodeURIComponent(cve_id)}`;
 
@@ -80,6 +91,7 @@ export function Suggestion({
         legend={cveLegend}
         viewToggle={viewToggleLegend}
         dashed={Boolean(dimmedReason)}
+        id={elementId}
         description={dimmedReason}
         testId={`suggestion-${id}-collapsed`}
       >
@@ -97,6 +109,7 @@ export function Suggestion({
       legend={cveLegend}
       viewToggle={viewToggleLegend}
       dashed={Boolean(dimmedReason)}
+      id={elementId}
       description={dimmedReason}
       testId={`suggestion-${id}`}
     >
@@ -132,10 +145,6 @@ export function Suggestion({
 
         {viewMode === "compact" && (
           <SuggestionCompactBody suggestion={suggestion} userCanEdit={userCanEdit} />
-        )}
-
-        {viewMode === "tabs" && (
-          <SuggestionTabsBody suggestion={suggestion} userCanEdit={userCanEdit} />
         )}
 
         {viewMode === "detailed" && (

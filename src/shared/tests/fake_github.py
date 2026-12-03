@@ -219,7 +219,7 @@ class FakeGitHub:
             {
                 item.number: item
                 for item in self.items
-                if item.repository == f"{owner}/{name}"
+                if item.repository.lower() == f"{owner}/{name}".lower()
             }
         )
 

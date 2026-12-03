@@ -277,6 +277,32 @@ def test_closing_pull_request_is_tracked(
     assert GitHubItem.objects.filter(number=2).exists()
 
 
+def test_closing_pull_request_is_tracked_regardless_of_owner_case(
+    issue: NixpkgsIssue, fake_github: FakeGitHub
+) -> None:
+    item = GitHubItem.objects.create(
+        owner="nixos",
+        repository="nixpkgs",
+        number=1,
+        kind=GitHubItem.Kind.ISSUE,
+    )
+    item.nixpkgs_issues.add(issue)
+    pull_request = PullRequest("NixOS/nixpkgs", 2, created_at=datetime(2026, 10, 2))
+    fake_github.items = [
+        Issue(
+            "NixOS/nixpkgs",
+            1,
+            created_at=datetime(2026, 10, 1),
+            closed_by=[pull_request],
+        ),
+        pull_request,
+    ]
+
+    sync_github_events(Github())
+
+    assert item.closed_by.exists()
+
+
 @pytest.mark.parametrize("close_delay", [timedelta(0), timedelta(seconds=1)])
 def test_closing_pull_request_records_history(
     issue: NixpkgsIssue, fake_github: FakeGitHub, close_delay: timedelta
