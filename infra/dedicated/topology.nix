@@ -95,7 +95,7 @@ rec {
     };
     staging = {
       id = 11;
-      enable = false;
+      enable = true;
       hostName = "sectracker-staging";
       cpus = 4;
       # Postgres is tuned for 16G and two evaluations take ~12G at peak, same as the cloud VM.

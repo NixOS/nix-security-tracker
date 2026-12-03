@@ -11,7 +11,7 @@ TARGET=${2:-staging}
 # What to deploy where. The dedicated host's SSH ports are in infra/dedicated/topology.nix.
 case "$TARGET" in
   staging)
-    ATTR=staging HOST=tracker-staging.security.nixos.org PORT=22 ;;
+    ATTR=dedicated.staging HOST=tracker-staging.security.nixos.org PORT=2211 ;;
   production)
     ATTR=production HOST=tracker.security.nixos.org PORT=22 ;;
   host)
