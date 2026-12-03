@@ -33,28 +33,26 @@ def test_search_finds_package(
     query: str,
     expected_attributes: list[str],
 ) -> None:
-    pkg = make_package(
-        name="requests",
-        homepage="https://requests.readthedocs.io",
-        description="HTTP library for Python",
-        attrpath=PY3,
-    )
-    PackageAttrpath.objects.create(package=pkg, attrpath=PY312)
-    make_package(name="curl", attrpath="curl", description="Transfer tool")
-
-    response = search(anonymous_client, q=query)
-    assert response.status_code == status.HTTP_200_OK
-    details = {
+    metadata = {
         "homepage": "https://requests.readthedocs.io",
         "description": "HTTP library for Python",
     }
+    pkg = make_package(
+        name="requests",
+        attrpath=PY3,
+        **metadata,
+    )
+    PackageAttrpath.objects.create(package=pkg, attrpath=PY312)
+    make_package(name="curl", attrpath="curl", description="Transfer tool")
+    response = search(anonymous_client, q=query)
+    assert response.status_code == status.HTTP_200_OK
     assert response.data == {
-        "packages": {attribute: details for attribute in expected_attributes},
+        "packages": {attribute: metadata for attribute in expected_attributes},
         "attribute_package_groups": [
             {
                 "package_id": pkg.pk,
                 "name": "requests",
-                **details,
+                **metadata,
                 "attributes": expected_attributes,
             }
         ],
