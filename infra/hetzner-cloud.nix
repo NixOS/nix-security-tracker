@@ -39,7 +39,6 @@
       linkConfig.RequiredForOnline = "routable";
     };
   };
-  system.stateVersion = "24.05";
 
   services = {
     qemuGuest.enable = true;
