@@ -66,8 +66,17 @@ rec {
   };
 
   # NixOS systems for deployment, see infra/deploy.sh
-  staging = import (pkgs.path + "/nixos") { configuration = ./infra/staging.nix; };
-  production = import (pkgs.path + "/nixos") { configuration = ./infra/production.nix; };
+  staging = nixos ./infra/staging.nix { };
+  production = nixos ./infra/production.nix { };
+  # The dedicated host. As in NixOps, it gets the whole network as a module argument (`topology`).
+  dedicated-host = nixos ./infra/dedicated { topology = import ./infra/dedicated/topology.nix; };
+  nixos =
+    configuration: specialArgs:
+    import (pkgs.path + "/nixos/lib/eval-config.nix") {
+      system = builtins.currentSystem;
+      modules = [ configuration ];
+      inherit specialArgs;
+    };
 
   # commands for CI actions
   ci =
