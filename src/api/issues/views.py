@@ -26,7 +26,9 @@ from shared.models import (
 
 
 class IssuePagination(PageNumberPagination):
-    page_size = 10  # TODO(@florentc): Allow the user to change it within limits
+    page_size = 10
+    page_size_query_param = "page_size"
+    max_page_size = 100
 
 
 class IssueFilterSet(filters.FilterSet):
