@@ -6,14 +6,16 @@ from itertools import groupby
 import pglock
 from django.conf import settings
 from django.contrib.postgres.search import TrigramWordSimilarity
-from django.db import connection, transaction
+from django.db import transaction
 from django.db.models import (
     Exists,
     OuterRef,
     Prefetch,
+    Q,
     QuerySet,
-    prefetch_related_objects,
+    Subquery,
 )
+from django.db.models.functions import Greatest
 
 from shared.models.nix_evaluation import (
     NixDerivation,
@@ -279,61 +281,39 @@ def package_from_attrs(drvs: list[dict]) -> dict[str, Package]:
     }
 
 
-# Postgres defaults to 0.6, which misses single-letter typos in short names
-# (e.g. "reqests" vs "requests" scores 0.55).
-WORD_SIMILARITY_THRESHOLD = 0.5
-
-
 def search_packages(query: str, limit: int) -> list[Package]:
     """
     Fuzzy-search packages by attribute path or package name using trigram word similarity.
     Each package is returned once with all its attribute paths, best matches first.
     """
-    with transaction.atomic(), connection.cursor() as cursor:
-        # Scope the lowered threshold to this transaction,
-        # so it doesn't leak into other queries on the reused connection
-        cursor.execute(
-            "SELECT set_config('pg_trgm.word_similarity_threshold', %s, true)",
-            [str(WORD_SIMILARITY_THRESHOLD)],
-        )
+    name_matches = Package.objects.filter(name__trigram_word_similar=query).values("pk")
 
-        # One UNION ALL branch per table, so each can use its own trigram index
-        package_table = Package._meta.db_table
-        attrpath_table = PackageAttrpath._meta.db_table
-        top_packages = list(
-            Package.objects.raw(
-                f"""
-                WITH matches AS (
-                    SELECT id AS package_id, word_similarity(%(query)s, name) AS similarity
-                    FROM {package_table}
-                    WHERE name %%> %(query)s
-                  UNION ALL
-                    SELECT package_id, word_similarity(%(query)s, attrpath) AS similarity
-                    FROM {attrpath_table}
-                    WHERE attrpath %%> %(query)s
-                ),
-                best_match AS (
-                    SELECT package_id, MAX(similarity) AS rank
-                    FROM matches
-                    GROUP BY package_id
-                )
-                SELECT package.*, best_match.rank
-                FROM best_match
-                JOIN {package_table} AS package ON package.id = best_match.package_id
-                ORDER BY best_match.rank DESC, package.name, package.id
-                LIMIT %(limit)s
-                """,
-                {"query": query, "limit": limit},
+    attrpath_matches = PackageAttrpath.objects.filter(
+        attrpath__trigram_word_similar=query
+    ).values("package_id")
+
+    best_attrpath_similarity = (
+        PackageAttrpath.objects.filter(package_id=OuterRef("pk"))
+        .annotate(similarity=TrigramWordSimilarity(query, "attrpath"))
+        .order_by("-similarity")
+        .values("similarity")[:1]
+    )
+    return list(
+        Package.objects.filter(Q(pk__in=name_matches) | Q(pk__in=attrpath_matches))
+        .annotate(
+            rank=Greatest(
+                TrigramWordSimilarity(query, "name"),
+                Subquery(best_attrpath_similarity),
             )
         )
-        prefetch_related_objects(
-            top_packages,
+        .order_by("-rank", "name", "pk")
+        .prefetch_related(
             Prefetch(
                 "attrpaths",
                 queryset=PackageAttrpath.objects.annotate(
                     similarity=TrigramWordSimilarity(query, "attrpath")
                 ).order_by("-similarity", "attrpath"),
                 to_attr="ranked_attrpaths",
-            ),
-        )
-        return top_packages
+            )
+        )[:limit]
+    )
