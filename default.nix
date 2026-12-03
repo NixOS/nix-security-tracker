@@ -83,6 +83,8 @@ rec {
   # NixOS systems for deployment, see infra/deploy.sh
   staging = import (pkgs.path + "/nixos") { configuration = ./infra/staging.nix; };
   production = import (pkgs.path + "/nixos") { configuration = ./infra/production.nix; };
+  # The dedicated host
+  dedicated.host = import (pkgs.path + "/nixos") { configuration = ./infra/dedicated; };
 
   # commands for CI actions
   ci =
