@@ -74,7 +74,7 @@ rec {
   guests = builtins.mapAttrs mkGuest {
     production = {
       id = 10;
-      enable = false;
+      enable = true;
       hostName = "sectracker";
       cpus = 8;
       memory = "24G";

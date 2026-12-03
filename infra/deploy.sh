@@ -13,7 +13,8 @@ case "$TARGET" in
   staging)
     ATTR=dedicated.staging HOST=tracker-staging.security.nixos.org PORT=2211 ;;
   production)
-    ATTR=production HOST=tracker.security.nixos.org PORT=22 ;;
+    # IPv4 port 22 on the dedicated host goes to production.
+    ATTR=dedicated.production HOST=tracker.security.nixos.org PORT=22 ;;
   host)
     ATTR=dedicated.host HOST=65.21.200.158 PORT=2200 ;;
   support)
