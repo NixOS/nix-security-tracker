@@ -81,10 +81,30 @@ rec {
   };
 
   # NixOS systems for deployment, see infra/deploy.sh
-  staging = import (pkgs.path + "/nixos") { configuration = ./infra/staging.nix; };
-  production = import (pkgs.path + "/nixos") { configuration = ./infra/production.nix; };
-  # The dedicated host
-  dedicated.host = import (pkgs.path + "/nixos") { configuration = ./infra/dedicated; };
+  staging = nixos ./infra/staging.nix;
+  production = nixos ./infra/production.nix;
+  # The dedicated host, its guests, and the scripts that install the guests from the host
+  dedicated =
+    let
+      guests = builtins.mapAttrs (_: nixos) {
+        production = ./infra/dedicated/guests/production.nix;
+        staging = ./infra/dedicated/guests/staging.nix;
+        support = ./infra/dedicated/guests/support.nix;
+      };
+    in
+    guests
+    // {
+      host = nixos ./infra/dedicated;
+      install = builtins.mapAttrs (
+        name: system: pkgs.callPackage ./infra/dedicated/install.nix { inherit name system; }
+      ) guests;
+    };
+  nixos =
+    configuration:
+    import (pkgs.path + "/nixos/lib/eval-config.nix") {
+      system = builtins.currentSystem;
+      modules = [ configuration ];
+    };
 
   # commands for CI actions
   ci =
