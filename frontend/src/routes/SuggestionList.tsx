@@ -5,6 +5,7 @@ import { IssueDraftPanel } from "@/components/suggestions/IssueDraftPanel";
 import { Suggestion } from "@/components/suggestions/Suggestion";
 import { SuggestionFilters } from "@/components/suggestions/SuggestionFilters";
 import { SuggestionViewToggle } from "@/components/suggestions/SuggestionViewToggle";
+import { FloatingSyncIndicator } from "@/components/ui/FloatingSyncIndicator";
 import { InlineIcon } from "@/components/ui/InlineIcon";
 import { Pagination } from "@/components/ui/Pagination";
 import { Skeleton } from "@/components/ui/Skeleton";
@@ -59,7 +60,7 @@ export function SuggestionList() {
     DEFAULT_SUGGESTION_VIEW_MODE,
   );
 
-  const { data, isLoading, isError, error } = useListSuggestions({
+  const { data, isLoading, isFetching, isError, error } = useListSuggestions({
     page,
     status: filters.statuses.length > 0 ? filters.statuses : undefined,
     in_issue_draft: filters.inIssueDraft || undefined,
@@ -149,6 +150,7 @@ export function SuggestionList() {
           />
         </>
       )}
+      <FloatingSyncIndicator pending={isFetching && !isLoading} />
     </div>
   );
 }
