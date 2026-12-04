@@ -149,6 +149,28 @@ def test_list_issues_orders_by_most_recently_created_first(
     assert codes == [newer.code, older.code]
 
 
+def test_list_issues_pages_issues_created_at_the_same_time(db: None) -> None:
+    """
+    Paging through issues with the same creation time lists each one exactly once.
+    """
+    now = timezone.now()
+    issues = NixpkgsIssue.objects.bulk_create(
+        [NixpkgsIssue(code=f"NIXPKGS-2026-{i:04d}") for i in range(1, 8)]
+    )
+    NixpkgsIssue.objects.update(created_at=now)
+
+    client = APIClient()
+    codes = [
+        item["code"]
+        for page in range(1, 4)
+        for item in client.get(list_url(), {"page_size": 3, "page": page}).data[
+            "results"
+        ]
+    ]
+
+    assert codes == [issue.code for issue in reversed(issues)]
+
+
 @pytest.mark.parametrize(
     "state, expected",
     [
