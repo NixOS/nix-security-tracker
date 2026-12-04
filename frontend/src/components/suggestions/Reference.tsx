@@ -17,9 +17,6 @@ const maxDisplayedUrlLength = 80;
 
 export function Reference({ reference, suggestionId, editable, isIgnored }: Props) {
   const mutation = useReferenceMutation(suggestionId);
-  const label = reference.name || reference.url;
-  const displayedLabel =
-    label.length > maxDisplayedUrlLength ? `${label.slice(0, maxDisplayedUrlLength)}…` : label;
 
   function handleClick() {
     mutation.mutate({
@@ -42,16 +39,29 @@ export function Reference({ reference, suggestionId, editable, isIgnored }: Prop
         )
       }
     >
-      <div className="row gap centered wrap">
-        <ExternalLink href={reference.url}>{displayedLabel}</ExternalLink>
-        <ul className="row gap-small">
-          {reference.tags.map((tag) => (
-            <li key={tag}>
-              <ReferenceTag tag={tag} />
-            </li>
-          ))}
-        </ul>
-      </div>
+      <ReferenceLabel reference={reference} />
     </SuggestionItemRow>
+  );
+}
+
+/**
+ * A reference's link, shortened if too long, followed by its tags.
+ */
+export function ReferenceLabel({ reference }: { reference: SuggestionUrlReference }) {
+  const label = reference.name || reference.url;
+  const displayedLabel =
+    label.length > maxDisplayedUrlLength ? `${label.slice(0, maxDisplayedUrlLength)}…` : label;
+
+  return (
+    <div className="row gap centered wrap">
+      <ExternalLink href={reference.url}>{displayedLabel}</ExternalLink>
+      <ul className="row gap-small">
+        {reference.tags.map((tag) => (
+          <li key={tag}>
+            <ReferenceTag tag={tag} />
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }

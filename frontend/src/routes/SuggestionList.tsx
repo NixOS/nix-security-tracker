@@ -1,6 +1,7 @@
 import { EyeIcon, RotateCwIcon } from "lucide-preact";
 import { useListSuggestions } from "@/api/generated/endpoints";
 import type { Suggestion as SuggestionType } from "@/api/generated/models";
+import { BulkOperations } from "@/components/suggestions/BulkOperations";
 import { IssueDraftPanel } from "@/components/suggestions/IssueDraftPanel";
 import { Suggestion } from "@/components/suggestions/Suggestion";
 import { SuggestionFilters } from "@/components/suggestions/SuggestionFilters";
@@ -11,6 +12,7 @@ import { Skeleton } from "@/components/ui/Skeleton";
 import { usePageParam } from "@/hooks/usePageParam";
 import {
   type SuggestionListFilters,
+  toSelectionParams,
   useSuggestionListFilters,
 } from "@/hooks/useSuggestionListFilters";
 import {
@@ -59,15 +61,10 @@ export function SuggestionList() {
     DEFAULT_SUGGESTION_VIEW_MODE,
   );
 
+  const selection = toSelectionParams(filters);
   const { data, isLoading, isError, error, refetch } = useListSuggestions({
     page,
-    status: filters.statuses.length > 0 ? filters.statuses : undefined,
-    in_issue_draft: filters.inIssueDraft || undefined,
-    package: filters.packageFilter || undefined,
-    affected_product: filters.affectedProduct || undefined,
-    affected_product_version: filters.affectedProductVersion || undefined,
-    created_at_after: filters.createdAtAfter || undefined,
-    created_at_before: filters.createdAtBefore || undefined,
+    ...selection,
     activity_log: true,
   });
 
@@ -92,7 +89,18 @@ export function SuggestionList() {
           setCreatedAtRange={setCreatedAtRange}
         />
         <IssueDraftPanel open={showIssueDraftPanel} />
-        <div className="row gap centered grow justify-right">
+        <BulkOperations
+          selection={selection}
+          count={data?.count}
+          summary={
+            data && (
+              <span data-testid="suggestion-count">
+                {data.count === 1 ? "1 suggestion found" : `${data.count} suggestions found`}
+              </span>
+            )
+          }
+        />
+        <div className="row gap centered justify-right">
           <div>
             <InlineIcon icon={EyeIcon} />
             View
