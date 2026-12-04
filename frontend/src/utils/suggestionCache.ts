@@ -10,6 +10,7 @@ import type { QueryClient, QueryFilters, QueryKey } from "@tanstack/react-query"
 import {
   getGetSuggestionActivityLogQueryKey,
   getGetSuggestionQueryKey,
+  getGetSuggestionsSharedStateQueryKey,
   getListIssuesQueryKey,
   getListNotificationsQueryKey,
   getListSuggestionsQueryKey,
@@ -26,6 +27,8 @@ import type {
 import { mapPreservingIdentity } from "@/utils/array";
 
 const listQueryKeyPrefix = getListSuggestionsQueryKey();
+const suggestionsUrl = listQueryKeyPrefix[0];
+const sharedStateQueryKeyPrefix = getGetSuggestionsSharedStateQueryKey();
 const listIssuesUrl = getListIssuesQueryKey()[0];
 const listNotificationsUrl = getListNotificationsQueryKey()[0];
 
@@ -102,6 +105,36 @@ export function invalidateCachedSuggestion(queryClient: QueryClient, id: number)
   for (const filters of suggestionQueryFilters(id)) {
     queryClient.invalidateQueries(filters);
   }
+}
+
+/**
+ * Refetches every cached suggestion, wherever it is cached, and what selections of suggestions have in common.
+ * For changes to suggestions not known in advance, such as bulk operations.
+ */
+export function invalidateAllCachedSuggestions(queryClient: QueryClient): void {
+  // Suggestion lists and details, their activity logs, CVE lookups and shared states.
+  queryClient.invalidateQueries({
+    predicate: (query) => {
+      const url = query.queryKey[0];
+      return (
+        typeof url === "string" && (url === suggestionsUrl || url.startsWith(`${suggestionsUrl}/`))
+      );
+    },
+  });
+  queryClient.invalidateQueries({ queryKey: getListIssuesQueryKey() });
+  queryClient.invalidateQueries({ predicate: (query) => isIssueDetailQuery(query.queryKey) });
+  queryClient.invalidateQueries({ queryKey: getListNotificationsQueryKey() });
+  queryClient.invalidateQueries({
+    predicate: (query) => isNotificationDetailQuery(query.queryKey),
+  });
+}
+
+/**
+ * Refetches what selections of suggestions have in common, if shown, since any change to a suggestion may alter it.
+ * Meant to run once a change is settled server-side: an optimistic update happens before it is.
+ */
+export function invalidateSharedState(queryClient: QueryClient): void {
+  queryClient.invalidateQueries({ queryKey: sharedStateQueryKeyPrefix });
 }
 
 /** Refetches the activity log of a suggestion, e.g. after a mutation created a new entry server-side. */
