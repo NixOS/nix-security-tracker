@@ -85,6 +85,8 @@ class SharedState:
     # Empty string when every suggestion holds no comment, None when they differ.
     comment: str | None
     packages: dict[str, dict]
+    # The package groups of the shared packages, limited to them.
+    package_groups: list[dict]
     maintainers: dict[str, dict]
     url_references: dict[str, dict]
 
@@ -424,14 +426,42 @@ class CVEDerivationClusterProposalQuerySet(models.QuerySet):
             )
             references.append(payload_references)
 
+        shared_packages = _shared_entries(packages)
+        package_groups = self._describe_shared_packages(shared_packages)
+
         return SharedState(
             status=next(iter(statuses)) if len(statuses) == 1 else None,
             in_issue_draft=next(iter(drafts)) if len(drafts) == 1 else None,
             comment=next(iter(comments)) if len(comments) == 1 else None,
-            packages=_shared_entries(packages),
+            packages=shared_packages,
+            package_groups=package_groups,
             maintainers=_shared_entries(maintainers),
             url_references=_shared_entries(references, merge=merge_references),
         )
+
+    def _describe_shared_packages(self, shared_packages: dict[str, dict]) -> list[dict]:
+        """
+        Add its description to each shared package, and return the package groups they belong to.
+
+        Every selected suggestion holds every shared package, so any one of them describes it.
+        Reading a single payload keeps the cost independent of the size of the selection.
+        """
+        if not shared_packages:
+            return []
+        payload_packages, payload_groups = self.values_list(
+            KeyTransform("packages", "cached__payload"),
+            KeyTransform("attribute_package_groups", "cached__payload"),
+        ).first() or ({}, [])
+        for attribute, entry in shared_packages.items():
+            # NOTE(@florentc): The suggestion read here may have changed since the shared packages were computed.
+            package = payload_packages.get(attribute, {}).get("package", {})
+            entry["description"] = package.get("description")
+        groups = []
+        for group in payload_groups:
+            attributes = [a for a in group["attributes"] if a in shared_packages]
+            if attributes:
+                groups.append({**group, "attributes": attributes})
+        return groups
 
 
 @pghistory.track(

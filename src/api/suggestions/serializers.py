@@ -415,6 +415,7 @@ class SharedPackageSerializer(serializers.Serializer):
     status = serializers.ChoiceField(
         choices=[status.value for status in CachedSuggestion.PackageStatus]
     )
+    description = serializers.CharField(allow_null=True)
 
 
 class SharedMaintainerSerializer(serializers.Serializer):
@@ -452,6 +453,10 @@ class SuggestionSharedStateSerializer(serializers.Serializer):
     packages = serializers.DictField(
         child=SharedPackageSerializer(),
         help_text="Packages every selected suggestion holds with the same status, keyed by attribute.",
+    )
+    package_groups = PackageGroupSerializer(
+        many=True,
+        help_text="The package groups of the shared packages, listing only shared attributes.",
     )
     maintainers = serializers.DictField(
         child=SharedMaintainerSerializer(),
