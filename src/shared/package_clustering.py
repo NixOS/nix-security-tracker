@@ -5,8 +5,21 @@ from itertools import groupby
 
 import pglock
 from django.conf import settings
+from django.contrib.postgres.search import TrigramWordSimilarity
 from django.db import transaction
-from django.db.models import Exists, OuterRef, QuerySet
+from django.db.models import (
+    Case,
+    Exists,
+    F,
+    OuterRef,
+    Prefetch,
+    Q,
+    QuerySet,
+    Subquery,
+    Value,
+    When,
+)
+from django.db.models.functions import Greatest, Length
 
 from shared.models.nix_evaluation import (
     NixDerivation,
@@ -270,3 +283,81 @@ def package_from_attrs(drvs: list[dict]) -> dict[str, Package]:
             attrpath__in=[drv.attribute for drv in drvs]
         ).select_related("package")
     }
+
+
+def prefix_search_packages(query: str, limit: int) -> list[Package]:
+    """
+    Packages whose name or one of whose attribute paths starts with `query`, case-insensitively.
+    """
+    name_matches = (
+        Package.objects.filter(name__istartswith=query)
+        .annotate(match_length=Length("name"), matched=F("name"))
+        .order_by("match_length", "matched")
+        .values_list("pk", "match_length", "matched")[:limit]
+    )
+
+    attrpath_matches = (
+        PackageAttrpath.objects.filter(attrpath__istartswith=query)
+        .annotate(match_length=Length("attrpath"), matched=F("attrpath"))
+        .order_by("match_length", "matched")
+        .values_list("package_id", "match_length", "matched")[:limit]
+    )
+    matches = sorted(
+        name_matches.union(attrpath_matches, all=True),
+        key=lambda match: (match[1], match[2]),
+    )
+    package_ids = list(dict.fromkeys(package_id for package_id, _, _ in matches))[
+        :limit
+    ]
+
+    packages_by_id = Package.objects.prefetch_related(
+        Prefetch(
+            "attrpaths",
+            queryset=PackageAttrpath.objects.annotate(
+                is_prefix_match=Case(
+                    When(attrpath__istartswith=query, then=Value(True)),
+                    default=Value(False),
+                ),
+                match_length=Length("attrpath"),
+            ).order_by("-is_prefix_match", "match_length", "attrpath"),
+            to_attr="ranked_attrpaths",
+        )
+    ).in_bulk(package_ids)
+    return [packages_by_id[package_id] for package_id in package_ids]
+
+
+def fuzzy_search_packages(query: str, limit: int) -> list[Package]:
+    """
+    Packages whose name or attribute paths are similar to `query` by trigram word similarity, best match first.
+    Attribute paths are listed most similar first.
+    Matching uses `pg_trgm.word_similarity_threshold`, set database-wide in migration 0118_word_similarity_threshold.
+    """
+    name_matches = Package.objects.filter(name__trigram_word_similar=query).values("pk")
+    attrpath_matches = PackageAttrpath.objects.filter(
+        attrpath__trigram_word_similar=query
+    ).values("package_id")
+    best_attrpath_similarity = (
+        PackageAttrpath.objects.filter(package_id=OuterRef("pk"))
+        .annotate(similarity=TrigramWordSimilarity(query, "attrpath"))
+        .order_by("-similarity")
+        .values("similarity")[:1]
+    )
+    return list(
+        Package.objects.filter(Q(pk__in=name_matches) | Q(pk__in=attrpath_matches))
+        .annotate(
+            rank=Greatest(
+                TrigramWordSimilarity(query, "name"),
+                Subquery(best_attrpath_similarity),
+            )
+        )
+        .order_by("-rank", "name", "pk")
+        .prefetch_related(
+            Prefetch(
+                "attrpaths",
+                queryset=PackageAttrpath.objects.annotate(
+                    similarity=TrigramWordSimilarity(query, "attrpath")
+                ).order_by("-similarity", "attrpath"),
+                to_attr="ranked_attrpaths",
+            )
+        )[:limit]
+    )
