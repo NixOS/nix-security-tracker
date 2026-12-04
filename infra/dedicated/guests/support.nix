@@ -82,20 +82,43 @@ in
     # TODO(@erethon): Dedup with the dashboards in nix/vm.nix
     grafana =
       let
-        replace-uid =
-          with lib;
+        # The dashboards are written for Prometheus. Point them at the VictoriaMetrics datasource,
+        # which runs the same queries: datasource references are either {type, uid} objects, names,
+        # or import placeholders, and datasource variables pick from a plugin type.
+        victoriametrics = {
+          type = "victoriametrics-metrics-datasource";
+          uid = "victoriametrics";
+        };
+        isPrometheus =
+          ds:
+          if lib.isString ds then
+            lib.elem ds [
+              "prometheus"
+              "Prometheus"
+              "\${DS_PROMETHEUS}"
+              "\${ds_prometheus}"
+            ]
+          else
+            lib.isAttrs ds && ds.type or null == "prometheus";
+        use-victoriametrics =
           v:
-          if isAttrs v then
-            mapAttrs (_: replace-uid) v
-          else if isList v then
-            map replace-uid v
-          else if v == "\${DS_PROMETHEUS}" || v == "\${ds_prometheus}" then
-            "prometheus"
+          if lib.isAttrs v then
+            lib.mapAttrs (
+              name: x: if name == "datasource" && isPrometheus x then victoriametrics else use-victoriametrics x
+            ) v
+            // lib.optionalAttrs (v.type or null == "datasource" && v.query or null == "prometheus") {
+              query = victoriametrics.type;
+              current = { };
+            }
+          else if lib.isList v then
+            map use-victoriametrics v
           else
             v;
 
         pin-dashboard =
-          name: source: with builtins; toFile name (toJSON (replace-uid (fromJSON (readFile source))));
+          name: source:
+          with builtins;
+          toFile name (toJSON (use-victoriametrics (fromJSON (readFile source))));
 
         node-dashboard = pin-dashboard "node-dashboard.json" sources.grafana-dashboard-node;
         postgres-dashboard = pin-dashboard "postgres-dashboard.json" sources.grafana-dashboard-postgres;
@@ -103,7 +126,10 @@ in
       in
       {
         enable = true;
-        declarativePlugins = with pkgs.grafanaPlugins; [ victoriametrics-logs-datasource ];
+        declarativePlugins = with pkgs.grafanaPlugins; [
+          victoriametrics-metrics-datasource
+          victoriametrics-logs-datasource
+        ];
         settings = {
           server.http_addr = "127.0.0.1";
           security.secret_key = "$__file{/var/lib/grafana/secret_key}";
@@ -115,23 +141,31 @@ in
         };
         provision = {
           enable = true;
-          datasources.settings.datasources = [
-            {
-              # VictoriaMetrics speaks the Prometheus query API; the dashboards expect this uid.
-              name = "Prometheus";
-              type = "prometheus";
-              uid = "prometheus";
-              url = "http://127.0.0.1:8428";
-              isDefault = true;
-              jsonData.timeInterval = "30s";
-            }
-            {
-              name = "VictoriaLogs";
-              type = "victoriametrics-logs-datasource";
-              uid = "victorialogs";
-              url = "http://127.0.0.1:9428";
-            }
-          ];
+          datasources.settings = {
+            # Grafana keeps datasources that disappear from here; this one was provisioned before.
+            deleteDatasources = [
+              {
+                name = "Prometheus";
+                orgId = 1;
+              }
+            ];
+            datasources = [
+              {
+                name = "VictoriaMetrics";
+                type = "victoriametrics-metrics-datasource";
+                uid = "victoriametrics";
+                url = "http://127.0.0.1:8428";
+                isDefault = true;
+                jsonData.timeInterval = "30s";
+              }
+              {
+                name = "VictoriaLogs";
+                type = "victoriametrics-logs-datasource";
+                uid = "victorialogs";
+                url = "http://127.0.0.1:9428";
+              }
+            ];
+          };
           dashboards.settings.providers =
             lib.mapAttrsToList
               (name: path: {
