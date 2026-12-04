@@ -1,5 +1,8 @@
 import { useLocation, useSearchParams } from "wouter-preact";
-import type { ListSuggestionsStatusItem } from "@/api/generated/models";
+import type {
+  GetSuggestionsSharedStateParams,
+  ListSuggestionsStatusItem,
+} from "@/api/generated/models";
 import { ListSuggestionsStatusItem as Status } from "@/api/generated/models";
 import { useFilterParams } from "@/hooks/useFilterParams";
 import { paths } from "@/routes/paths";
@@ -42,6 +45,27 @@ function parseFilters(searchParams: URLSearchParams): SuggestionListFilters {
     createdAtAfter: parseDay(searchParams.get("created_at_after")),
     createdAtBefore: parseDay(searchParams.get("created_at_before")),
   };
+}
+
+/**
+ * The query params selecting the suggestions matching the filters.
+ * The list, the shared state and the bulk operations all take them, so that they act on the same selection.
+ */
+export function toSelectionParams(filters: SuggestionListFilters): GetSuggestionsSharedStateParams {
+  return {
+    status: filters.statuses.length > 0 ? [...filters.statuses].sort() : undefined,
+    in_issue_draft: filters.inIssueDraft || undefined,
+    package: filters.packageFilter || undefined,
+    affected_product: filters.affectedProduct || undefined,
+    affected_product_version: filters.affectedProductVersion || undefined,
+    created_at_after: filters.createdAtAfter || undefined,
+    created_at_before: filters.createdAtBefore || undefined,
+  };
+}
+
+/** Whether the filters narrow the selection down, which bulk operations require. */
+export function hasSelectionFilter(params: GetSuggestionsSharedStateParams): boolean {
+  return Object.values(params).some((value) => value !== undefined);
 }
 
 export const withPackageFilter = (packageFilter: string): ParamsUpdate =>

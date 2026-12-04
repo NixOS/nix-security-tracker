@@ -6,6 +6,7 @@ import {
   cancelCachedSuggestionQueries,
   getCachedSuggestion,
   invalidateCachedSuggestion,
+  invalidateSharedState,
   setCachedSuggestion,
 } from "@/utils/suggestionCache";
 import { toaster } from "@/utils/toaster";
@@ -58,6 +59,7 @@ export function optimisticSuggestionHandlers<TData, TVars>(
       toaster.error({ title: errorTitle(vars), description: getApiErrorMessage(err) });
     },
     onSuccess: (data: TData, vars: TVars) => onSuccess?.(data, vars),
+    onSettled: () => invalidateSharedState(queryClient),
   };
 }
 
