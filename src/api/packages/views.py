@@ -13,7 +13,10 @@ from api.packages.serializers import (
 )
 from api.throttling import SearchRateThrottle
 from shared.models.nix_evaluation import NixDerivation
-from shared.package_clustering import search_packages
+from shared.package_clustering import (
+    fuzzy_search_packages,
+    prefix_search_packages,
+)
 
 
 class PackageExistsView(APIView):
@@ -35,7 +38,7 @@ class PackageExistsView(APIView):
 
 
 class PackageSearchView(APIView):
-    """Public endpoint to fuzzy-search packages by attribute path or name."""
+    """Public endpoint to search packages by attribute path or name."""
 
     permission_classes = [AllowAny]
     throttle_classes = [SearchRateThrottle]
@@ -43,7 +46,7 @@ class PackageSearchView(APIView):
     @extend_schema(
         operation_id="searchPackages",
         description=(
-            "Fuzzy-search packages by attribute path or package name. "
+            "Search packages by attribute path or package name: prefix matches first, then fuzzy matches. "
             "Returns matching attributes keyed by attribute path, and the package groups "
             "they belong to, both ordered by best match."
         ),
@@ -57,6 +60,13 @@ class PackageSearchView(APIView):
         params = PackageSearchQuerySerializer(data=request.query_params)
         params.is_valid(raise_exception=True)
         validated: dict[str, Any] = params.validated_data  # type: ignore[assignment]
-        packages = search_packages(validated["q"], validated["limit"])
-        serializer = PackageSearchResponseSerializer.from_packages(packages)
+        query, limit = validated["q"], validated["limit"]
+        prefix_matches = prefix_search_packages(query, limit)
+        # Fuzzy search scores every match before ranking, so skip it when prefix matches fill `limit`.
+        fuzzy_matches = (
+            fuzzy_search_packages(query, limit) if len(prefix_matches) < limit else []
+        )
+        serializer = PackageSearchResponseSerializer.from_matches(
+            prefix_matches, fuzzy_matches, limit
+        )
         return Response(serializer.data)
