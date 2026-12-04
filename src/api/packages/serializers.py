@@ -15,7 +15,7 @@ class PackageSearchQuerySerializer(serializers.Serializer):
         min_length=2,
         max_length=255,
         trim_whitespace=True,
-        help_text="Attribute path or package name to search for. Matching is fuzzy.",
+        help_text="Attribute path or package name to search for. Prefix matches come first, then fuzzy matches.",
     )
     limit = serializers.IntegerField(
         min_value=1,
@@ -42,9 +42,17 @@ class PackageSearchResponseSerializer(serializers.Serializer):
     )
 
     @classmethod
-    def from_packages(
-        cls, packages: list[Package]
+    def from_matches(
+        cls,
+        prefix_matches: list[Package],
+        fuzzy_matches: list[Package],
+        limit: int,
     ) -> "PackageSearchResponseSerializer":
+        """
+        Prefix matches first, then fuzzy matches, each in their own ranking.
+        A package found by both searches is listed once, as a prefix match.
+        """
+        packages = list(dict.fromkeys([*prefix_matches, *fuzzy_matches]))[:limit]
         return cls(
             {
                 "packages": {
