@@ -16,10 +16,8 @@ jobs:
       matrix:
         include:
           - environment: staging
-            host: tracker-staging.security.nixos.org
             branch: main
           - environment: production
-            host: tracker.security.nixos.org
             branch: production
     steps:
       - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
@@ -33,6 +31,8 @@ jobs:
         run: cat ./infra/host_keys >> ~/.ssh/known_hosts
       - name: Deploy to ${{ matrix.environment }}
         if: github.ref_name == matrix.branch
+        env:
+          ENVIRONMENT: ${{ matrix.environment }}
         run: |
           nix-build -A ci
-          result/bin/deploy switch ${{ matrix.host }}
+          result/bin/deploy switch "$ENVIRONMENT"
