@@ -6,12 +6,23 @@ export TMPDIR=/tmp
 
 DIR=$(git rev-parse --show-toplevel)
 VERB=${1:-switch}
-HOST=${2:-tracker-staging.security.nixos.org}  # Default to staging
-if [[ "$HOST" == "tracker.security.nixos.org" ]]; then
-  ATTR=production
-else
-  ATTR=staging # Default to building for staging
-fi
+TARGET=${2:-staging}
+
+# What to deploy where. The dedicated host's SSH ports are in infra/dedicated/topology.nix.
+case "$TARGET" in
+  staging)
+    ATTR=staging HOST=tracker-staging.security.nixos.org PORT=22 ;;
+  production)
+    ATTR=production HOST=tracker.security.nixos.org PORT=22 ;;
+  host)
+    ATTR=dedicated-host HOST=65.21.200.158 PORT=2200 ;;
+  support)
+    ATTR=dedicated-support HOST=65.21.200.158 PORT=2212 ;;
+  *)
+    echo "usage: deploy [switch|test|boot|dry-activate|build] [staging|production|host|support]" >&2
+    exit 1 ;;
+esac
+export NIX_SSHOPTS="-p $PORT ${NIX_SSHOPTS:-}"
 DEFAULT_ARGS=(--file "$DIR" --attr "$ATTR" --use-substitutes)
 
 # Note: we could refactor the conditional here.

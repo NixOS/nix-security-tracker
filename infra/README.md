@@ -42,14 +42,15 @@ Guest names, addresses, sizes and disks are all in [`dedicated/topology.nix`](./
   - staging
   - production: separate volume for postgres data that can be snapshotted on the host.
 
-All machines can be built with `nix-build -A dedicated-<host|production|staging|support>.config.system.build.toplevel` from ../default.nix.
+All machines can be built with `nix-build -A dedicated-<host|production|staging|support>.config.system.build.toplevel` from ../default.nix and deployed with `infra/deploy.sh` from the repository root.
 
 Serial console, from the host: `socat -,raw,echo=0,escape=0x1d UNIX-CONNECT:/run/vm-<name>/serial.sock` (`Ctrl-]` to exit).
 
-Deploy the host with:
+CI only deploys production and staging. Try changes to the host's network with `test` first: a reboot undoes it.
 
 ```bash
-NIX_SSHOPTS="-p 2200" nixos-rebuild switch --file . --attr dedicated-host --target-host root@65.21.200.158
+infra/deploy.sh test host
+infra/deploy.sh switch support
 ```
 
 ### Adding a guest
