@@ -41,10 +41,12 @@ The host itself only runs the VMs, the network, and the agents that ship its met
 - Serial console, from the host: `socat -,raw,echo=0,escape=0x1d UNIX-CONNECT:/run/vm-<name>/serial.sock` (`Ctrl-]` to exit).
 - Grafana on the support guest only listens locally: `ssh -L 3000:localhost:3000 -p 2212 root@65.21.200.158`.
 
-Deploy the host with:
+Deploy the host and the support guest with [`deploy.sh`](./deploy.sh), from the repository root.
+CI only deploys production and staging. Try changes to the host's network with `test` first: a reboot undoes it.
 
 ```bash
-NIX_SSHOPTS="-p 2200" nixos-rebuild switch --file . --attr dedicated.host --target-host root@65.21.200.158
+infra/deploy.sh test host
+infra/deploy.sh switch support
 ```
 
 ### Adding a guest
