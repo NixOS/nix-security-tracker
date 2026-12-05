@@ -1,6 +1,7 @@
 import logging
 import sys
 from collections.abc import Iterable
+from datetime import datetime
 from enum import STRICT, IntFlag, auto
 from typing import Any
 from urllib.parse import urljoin
@@ -124,6 +125,33 @@ class NixpkgsIssueQuerySet(models.QuerySet):
 
     def open(self) -> "NixpkgsIssueQuerySet":
         return self.exclude(pk__in=self.closed())
+
+    def changed_since(self, since: datetime) -> "NixpkgsIssueQuerySet":
+        """
+        Issues edited, with suggestions refreshed, or with GitHub events recorded at or after the given instant.
+        Comments on suggestions, closing pull requests linked or unlinked without a new GitHub event, deletions and activity log changes alone are not taken into account.
+        """
+        return self.filter(
+            models.Q(updated_at__gte=since)
+            | models.Exists(
+                CVEDerivationClusterProposal.objects.filter(
+                    nixpkgs_issue=models.OuterRef("pk"),
+                    cached__updated_at__gte=since,
+                )
+            )
+            | models.Exists(
+                GitHubEvent.objects.filter(
+                    item__nixpkgs_issues=models.OuterRef("pk"),
+                    created_at__gte=since,
+                )
+            )
+            | models.Exists(
+                GitHubEvent.objects.filter(
+                    item__closes__issue__nixpkgs_issues=models.OuterRef("pk"),
+                    created_at__gte=since,
+                )
+            )
+        )
 
 
 class NixpkgsIssue(TimeStampMixin):
