@@ -935,7 +935,7 @@ class CVEDerivationClusterProposal(TimeStampMixin):
             unavailable_packages,
         )
 
-        derivations = linked_derivations(self)
+        derivations = linked_derivations([self])[self.pk]
         packages = suggestion_packages(
             self, list(self.affected_version_constraints()), derivations
         )
