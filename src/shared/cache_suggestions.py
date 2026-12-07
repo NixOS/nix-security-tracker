@@ -33,6 +33,7 @@ from shared.models.linkage import (
     PackageOverlay,
     ReferenceUrlOverlay,
 )
+from shared.models.nix_evaluation import NixpkgsBranch
 from shared.models.package import Package as PackageModel
 
 logger = logging.getLogger(__name__)
@@ -198,8 +199,23 @@ def linked_derivations(
             "derivation__package_link__package",
             "derivation__parent_evaluation",
         )
+        .only(
+            "proposal",
+            "derivation__attribute",
+            "derivation__name",
+            "derivation__metadata__description",
+            "derivation__metadata__position",
+            "derivation__package_link__package__name",
+            "derivation__package_link__package__homepage",
+            "derivation__package_link__package__description",
+            "derivation__parent_evaluation__commit_sha1",
+            "derivation__parent_evaluation__updated_at",
+        )
         .prefetch_related(
-            "derivation__parent_evaluation__on_branches",
+            Prefetch(
+                "derivation__parent_evaluation__on_branches",
+                queryset=NixpkgsBranch.objects.only("name"),
+            ),
             Prefetch(
                 "derivation__metadata__maintainers",
                 queryset=NixMaintainer.objects.distinct(),
