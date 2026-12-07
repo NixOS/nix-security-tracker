@@ -186,6 +186,7 @@ class Platform(models.Model):
     name = models.CharField(max_length=1024)
 
 
+@functools.lru_cache(maxsize=65536)
 def parse_version(version: str) -> DebianVersion | None:
     """
     Parse a version string into a Debian version for constraint checks.
