@@ -44,7 +44,7 @@ let
 
       config = {
         # `pkgs.nixos` defaults the guest to the host package set, which on Darwin
-        # cannot evaluate Linux-only packages. Re-import the same (patched) nixpkgs for Linux,
+        # cannot evaluate Linux-only packages. Re-import the same Nixpkgs for Linux,
         # keeping the host CPU so QEMU can use hardware acceleration.
         nixpkgs.pkgs = lib.mkIf pkgs.stdenv.hostPlatform.isDarwin (
           lib.mkForce (
