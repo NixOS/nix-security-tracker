@@ -1,10 +1,11 @@
 import logging
 import time
 from argparse import ArgumentParser
+from collections.abc import Iterable
 from itertools import batched
 from typing import Any
 
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 from django.db.models import Exists, OuterRef, Q
 from prometheus_client import CollectorRegistry, Gauge
 
@@ -14,6 +15,17 @@ from shared.models.cached import CachedSuggestions
 from shared.models.linkage import CVEDerivationClusterProposal
 
 logger = logging.getLogger(__name__)
+
+
+def cache_one_by_one(suggestions: Iterable[CVEDerivationClusterProposal]) -> int:
+    failures = 0
+    for suggestion in suggestions:
+        try:
+            cache_suggestion(suggestion)
+        except Exception:
+            logger.exception(f"Failed to cache suggestion {suggestion.pk}")
+            failures += 1
+    return failures
 
 
 class Command(BaseCommand):
@@ -58,7 +70,8 @@ class Command(BaseCommand):
                 f"({num_stale} stale, {num_missing} missing)"
             )
 
-        count = 0
+        handled = 0
+        failures = 0
         slowest_chunk = 0.0
         start = time.time()
         # Suggestions locked by someone else while their chunk was cached.
@@ -67,12 +80,15 @@ class Command(BaseCommand):
         # Therefore we keep the chunk size small, to avoid individual cache access blocking too long.
         for chunk in batched(proposals, 100):
             chunk_start = time.time()
-            locked += cache_suggestions(chunk, skip_locked=True)
-            count += len(chunk)
+            handled += len(chunk)
+            try:
+                locked += cache_suggestions(chunk, skip_locked=True)
+            except Exception:
+                failures += cache_one_by_one(chunk)
             slowest_chunk = max(slowest_chunk, time.time() - chunk_start)
         # Waiting is safe here, since this holds no other suggestion lock meanwhile.
-        for suggestion in locked:
-            cache_suggestion(suggestion)
+        failures += cache_one_by_one(locked)
+        count = handled - failures
         duration = time.time() - start
 
         registry = CollectorRegistry()
@@ -91,8 +107,15 @@ class Command(BaseCommand):
             "Duration of the slowest chunk in last run",
             registry=registry,
         ).set(slowest_chunk)
+        Gauge(
+            "sectracker_cache_regeneration_failures",
+            "Suggestions that could not be cached in last run",
+            registry=registry,
+        ).set(float(failures))
         write_metrics_textfile("cache_regeneration", registry)
 
         self.stdout.write(
             f"Regenerated {count} {label} cached suggestions in {duration:.2f} seconds."
         )
+        if failures:
+            raise CommandError(f"Failed to cache {failures} suggestions")
