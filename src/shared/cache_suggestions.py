@@ -22,7 +22,6 @@ from shared.models.cve import (
     Cpe,
     CveRecord,
     Description,
-    Metric,
     Reference,
     Version,
 )
@@ -334,6 +333,7 @@ def cache_suggestions(suggestions: Sequence[CVEDerivationClusterProposal]) -> No
                     ),
                 ),
                 Prefetch("affected__cpes", queryset=Cpe.objects.only("name")),
+                "metrics",
             )
         ):
             containers[container.cve_id].append(container)
@@ -441,9 +441,6 @@ def build_cached_suggestion(
 
     derivations = linked_derivations(suggestion)
 
-    prefetched_metrics = Metric.objects.filter(container__cve=suggestion.cve).order_by(
-        "-format"
-    )
     packages = suggestion_packages(suggestion, all_versions, derivations)
     maintainer_overlays = list(
         suggestion.maintainer_overlays.select_related("maintainer").all()
@@ -458,7 +455,14 @@ def build_cached_suggestion(
         packages=packages,
         unavailable_packages=unavailable_packages(suggestion, packages),
         attribute_package_groups=grouped_attributes(derivations),
-        metrics=[to_dict(m) for m in prefetched_metrics],
+        metrics=[
+            to_dict(m)
+            for m in sorted(
+                (m for c in containers for m in c.metrics.all()),
+                key=lambda m: m.format,
+                reverse=True,
+            )
+        ],
         maintainers=categorize_maintainers(
             packages, maintainer_overlays, maintainer_details(derivations)
         ),
