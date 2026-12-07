@@ -3,7 +3,8 @@ from collections.abc import Callable
 from datetime import timedelta
 
 import pytest
-from django.db import DatabaseError, close_old_connections, transaction
+from django.db import DatabaseError, close_old_connections, connection, transaction
+from django.test.utils import CaptureQueriesContext
 
 from shared.cache_suggestions import cache_suggestion, lock_suggestions
 from shared.models.cached import CachedSuggestions
@@ -420,3 +421,29 @@ def test_suggestions_are_locked_while_caching(
         assert not lockable_elsewhere(suggestion)
 
     assert lockable_elsewhere(suggestion)
+
+
+def test_caching_queries_do_not_grow_with_derivations(
+    make_container: Callable[..., Container],
+    make_drv: Callable[..., NixDerivation],
+    make_suggestion: Callable[..., CVEDerivationClusterProposal],
+) -> None:
+    one = make_suggestion(
+        container=make_container(cve_id="CVE-2025-0001"),
+        drvs={make_drv(pname="foo"): ProvenanceFlags.PACKAGE_NAME_MATCH},
+    )
+    two = make_suggestion(
+        container=make_container(cve_id="CVE-2025-0002"),
+        drvs={
+            make_drv(pname="bar"): ProvenanceFlags.PACKAGE_NAME_MATCH,
+            make_drv(pname="baz"): ProvenanceFlags.PACKAGE_NAME_MATCH,
+        },
+    )
+    cluster_packages(NixDerivation.objects.all())
+
+    with CaptureQueriesContext(connection) as one_derivation:
+        cache_suggestion(one)
+    with CaptureQueriesContext(connection) as two_derivations:
+        cache_suggestion(two)
+
+    assert len(two_derivations) == len(one_derivation)
