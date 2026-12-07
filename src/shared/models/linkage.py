@@ -1,4 +1,4 @@
-from collections.abc import Callable
+from collections.abc import Callable, Hashable
 from copy import copy
 from dataclasses import dataclass
 from enum import STRICT, IntFlag
@@ -124,11 +124,13 @@ class PackageStatusesWithoutAdded(JSONObjectStatuses):
 def _shared_entries(
     per_suggestion: list[dict[str, dict]],
     merge: Callable[[list[dict]], dict] = lambda entries: entries[0],
+    state: Callable[[dict], Hashable] = lambda entry: entry["status"],
 ) -> dict[str, dict]:
     """
     Keep the entries every suggestion holds, in the same state (intersection).
 
-    An entry missing from one suggestion, or with different statuses across suggestions, is left out.
+    An entry missing from one suggestion, or in different states across suggestions, is left out.
+    `state` tells what an entry's state is; by default, its status.
 
     Only the key identifies an entry, so the copies held by each suggestion may differ
     (a reference carries the name and tags it was given on that suggestion, a maintainer
@@ -141,7 +143,7 @@ def _shared_entries(
     shared = {}
     for key in keys:
         entries = [suggestion[key] for suggestion in per_suggestion]
-        if len({entry["status"] for entry in entries}) == 1:
+        if len({state(entry) for entry in entries}) == 1:
             shared[key] = merge(entries)
     return shared
 
@@ -417,6 +419,7 @@ class CVEDerivationClusterProposalQuerySet(models.QuerySet):
                     github_id: {
                         "maintainer": entry["maintainer"],
                         "status": entry["status"],
+                        "orphan": entry["orphan"],
                     }
                     for github_id, entry in payload_maintainers.items()
                     if entry["status"] != "added"
@@ -429,7 +432,10 @@ class CVEDerivationClusterProposalQuerySet(models.QuerySet):
             in_issue_draft=next(iter(drafts)) if len(drafts) == 1 else None,
             comment=next(iter(comments)) if len(comments) == 1 else None,
             packages=_shared_entries(packages),
-            maintainers=_shared_entries(maintainers),
+            # NOTE(@florentc): Whether a maintainer is an orphan is part of its state, as on a suggestion.
+            maintainers=_shared_entries(
+                maintainers, state=lambda entry: (entry["status"], entry["orphan"])
+            ),
             url_references=_shared_entries(references, merge=merge_references),
         )
 
