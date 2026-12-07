@@ -23,6 +23,7 @@ from shared.models.cve import (
     CveRecord,
     Description,
     Reference,
+    Tag,
     Version,
 )
 from shared.models.linkage import (
@@ -349,6 +350,8 @@ def cache_suggestions(
                 ),
                 Prefetch("affected__cpes", queryset=Cpe.objects.only("name")),
                 "metrics",
+                Prefetch("references", queryset=Reference.objects.only("url", "name")),
+                Prefetch("references__tags", queryset=Tag.objects.only("value")),
             )
         ):
             containers[container.cve_id].append(container)
@@ -484,7 +487,8 @@ def build_cached_suggestion(
             packages, maintainer_overlays, maintainer_details(derivations)
         ),
         url_references=categorize_url_references(
-            suggestion.references, list(suggestion.reference_url_overlays.all())
+            {r.pk: r for c in containers for r in c.references.all()}.values(),
+            list(suggestion.reference_url_overlays.all()),
         ),
     )
 
