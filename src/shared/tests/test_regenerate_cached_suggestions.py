@@ -1,9 +1,11 @@
 from collections.abc import Callable
 from io import StringIO
+from typing import Any
 
 import pytest
-from django.core.management import call_command
+from django.core.management import CommandError, call_command
 
+from shared import cache_suggestions
 from shared.models.cached import CachedSuggestions
 from shared.models.cve import Container
 from shared.models.linkage import CVEDerivationClusterProposal
@@ -122,3 +124,29 @@ def test_regenerate_cache_command_purges_all_caches(
     assert CachedSuggestions.objects.filter(
         proposal__in=[accepted_outdated, pending_proposal]
     ).exists()
+
+
+def test_regenerate_cache_skips_a_failing_suggestion(
+    make_suggestion: Callable[..., CVEDerivationClusterProposal],
+    make_container: Callable[..., Container],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    A suggestion that can't be cached doesn't keep the rest of its chunk from being cached.
+    """
+    failing = make_suggestion()
+    healthy = make_suggestion(container=make_container(cve_id="CVE-2025-3001"))
+    build = cache_suggestions.build_cached_suggestion
+
+    def fail_for_one(suggestion: CVEDerivationClusterProposal, *args: Any) -> Any:
+        if suggestion.pk == failing.pk:
+            raise ValueError
+        return build(suggestion, *args)
+
+    monkeypatch.setattr(cache_suggestions, "build_cached_suggestion", fail_for_one)
+
+    with pytest.raises(CommandError):
+        call_command("regenerate_cached_suggestions", stdout=StringIO())
+
+    assert CachedSuggestions.objects.filter(proposal=healthy).exists()
+    assert not CachedSuggestions.objects.filter(proposal=failing).exists()

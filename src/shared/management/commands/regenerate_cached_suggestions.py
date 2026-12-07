@@ -4,11 +4,11 @@ from argparse import ArgumentParser
 from itertools import batched
 from typing import Any
 
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 from django.db.models import Exists, OuterRef, Q
 from prometheus_client import CollectorRegistry, Gauge
 
-from shared.cache_suggestions import cache_suggestions
+from shared.cache_suggestions import cache_suggestion, cache_suggestions
 from shared.metrics import write_metrics_textfile
 from shared.models.cached import CachedSuggestions
 from shared.models.linkage import CVEDerivationClusterProposal
@@ -59,10 +59,20 @@ class Command(BaseCommand):
             )
 
         count = 0
+        failures = 0
         start = time.time()
         for chunk in batched(proposals, 500):
-            cache_suggestions(chunk)
-            count += len(chunk)
+            try:
+                cache_suggestions(chunk)
+                count += len(chunk)
+            except Exception:
+                for suggestion in chunk:
+                    try:
+                        cache_suggestion(suggestion)
+                        count += 1
+                    except Exception:
+                        logger.exception(f"Failed to cache suggestion {suggestion.pk}")
+                        failures += 1
         duration = time.time() - start
 
         registry = CollectorRegistry()
@@ -76,8 +86,15 @@ class Command(BaseCommand):
             "Suggestions regenerated in last run",
             registry=registry,
         ).set(float(count))
+        Gauge(
+            "sectracker_cache_regeneration_failures",
+            "Suggestions that could not be cached in last run",
+            registry=registry,
+        ).set(float(failures))
         write_metrics_textfile("cache_regeneration", registry)
 
         self.stdout.write(
             f"Regenerated {count} {label} cached suggestions in {duration:.2f} seconds."
         )
+        if failures:
+            raise CommandError(f"Failed to cache {failures} suggestions")
