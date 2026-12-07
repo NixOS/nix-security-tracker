@@ -268,6 +268,7 @@ def test_shared_active_maintainer(
     maintainers = shared_state(anonymous_client)["maintainers"]
     assert list(maintainers) == [str(maintainer.github_id)]
     assert maintainers[str(maintainer.github_id)]["status"] == "active"
+    assert not maintainers[str(maintainer.github_id)]["orphan"]
     assert (
         maintainers[str(maintainer.github_id)]["maintainer"]["github_id"]
         == maintainer.github_id
@@ -293,6 +294,37 @@ def test_maintainer_in_different_states_is_not_shared(
 ) -> None:
     make_cached_suggestion()
     make_cached_suggestion().ignore_maintainer(maintainer.github_id)
+    assert shared_state(anonymous_client)["maintainers"] == {}
+
+
+def test_orphan_maintainer_is_shared_as_orphan(
+    make_cached_suggestion: Callable[..., CVEDerivationClusterProposal],
+    drv: NixDerivation,
+    maintainer: NixMaintainer,
+    anonymous_client: APIClient,
+) -> None:
+    """
+    A maintainer whose packages are all ignored is shared as an orphan, as it is on each suggestion.
+    """
+    for _ in range(2):
+        make_cached_suggestion().ignore_packages([drv.attribute])
+    maintainers = shared_state(anonymous_client)["maintainers"]
+    assert list(maintainers) == [str(maintainer.github_id)]
+    assert maintainers[str(maintainer.github_id)]["status"] == "active"
+    assert maintainers[str(maintainer.github_id)]["orphan"]
+
+
+def test_maintainer_orphan_in_one_suggestion_is_not_shared(
+    make_cached_suggestion: Callable[..., CVEDerivationClusterProposal],
+    drv: NixDerivation,
+    maintainer: NixMaintainer,
+    anonymous_client: APIClient,
+) -> None:
+    """
+    Being an orphan is part of a maintainer's state, so a maintainer orphan in some suggestions only isn't shared.
+    """
+    make_cached_suggestion()
+    make_cached_suggestion().ignore_packages([drv.attribute])
     assert shared_state(anonymous_client)["maintainers"] == {}
 
 

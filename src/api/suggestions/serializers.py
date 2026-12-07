@@ -428,6 +428,9 @@ class SharedMaintainerSerializer(serializers.Serializer):
             CachedSuggestion.MaintainerStatus.IGNORED.value,
         ]
     )
+    orphan = serializers.BooleanField(
+        help_text="Whether this maintainer no longer has any active package in every selected suggestion.",
+    )
 
 
 @extend_schema_serializer(component_name="SuggestionSharedState")
@@ -460,7 +463,7 @@ class SuggestionSharedStateSerializer(serializers.Serializer):
     )
     maintainers = serializers.DictField(
         child=SharedMaintainerSerializer(),
-        help_text="Maintainers every selected suggestion came with, with the same status, keyed by GitHub ID. Maintainers added by hand are left out.",
+        help_text="Maintainers every selected suggestion came with, with the same status and orphan status, keyed by GitHub ID. Maintainers added by hand are left out.",
     )
     url_references = serializers.DictField(
         child=SuggestionStatusUrlReferenceSerializer(),
