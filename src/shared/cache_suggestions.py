@@ -28,6 +28,7 @@ from shared.models.cve import (
 )
 from shared.models.linkage import (
     CVEDerivationClusterProposal,
+    DerivationClusterProposalLink,
     MaintainerOverlay,
     PackageOverlay,
     ReferenceUrlOverlay,
@@ -181,20 +182,26 @@ def categorize_packages(
     }
 
 
-def linked_derivations(suggestion: CVEDerivationClusterProposal) -> list[NixDerivation]:
+def linked_derivations(
+    suggestions: Iterable[CVEDerivationClusterProposal],
+) -> dict[int, list[NixDerivation]]:
     """
-    The derivations linked to the suggestion, those the matcher found and those users added, ready for caching.
+    The derivations linked to each suggestion, those the matcher found and those users added, ready for caching.
     """
-    return list(
-        suggestion.derivations.select_related(
-            "metadata",
-            "package_link__package",
-            "parent_evaluation",
+    derivations: dict[int, list[NixDerivation]] = defaultdict(list)
+    for link in (
+        DerivationClusterProposalLink.objects.filter(
+            proposal__in=[s.pk for s in suggestions]
+        )
+        .select_related(
+            "derivation__metadata",
+            "derivation__package_link__package",
+            "derivation__parent_evaluation",
         )
         .prefetch_related(
-            "parent_evaluation__on_branches",
+            "derivation__parent_evaluation__on_branches",
             Prefetch(
-                "metadata__maintainers",
+                "derivation__metadata__maintainers",
                 queryset=NixMaintainer.objects.distinct(),
                 to_attr="prefetched_maintainers",
             ),
@@ -202,8 +209,10 @@ def linked_derivations(suggestion: CVEDerivationClusterProposal) -> list[NixDeri
         # Oldest first, primary key is tie breaker.
         # That way the most recent information will end up being displayed.
         # Sorting in the database is surely faster than conditional update in Python, since there's a low limit of `settings.MAX_MATCHES`
-        .order_by("parent_evaluation__updated_at", "pk")
-    )
+        .order_by("derivation__parent_evaluation__updated_at", "derivation__pk")
+    ):
+        derivations[link.proposal_id].append(link.derivation)
+    return derivations
 
 
 def suggestion_packages(
@@ -341,12 +350,24 @@ def cache_suggestions(suggestions: Sequence[CVEDerivationClusterProposal]) -> No
         ):
             containers[container.cve_id].append(container)
 
+        from shared.package_clustering import cluster_packages
+
+        # Cluster derivations not yet linked to a package, so their attributes can be grouped by package.
+        # Most of the time this is a cheap noop, since clustering happens on evaluation and on linkage.
+        cluster_packages(
+            NixDerivation.objects.filter(
+                cve_links_proposals__in=suggestions, package_link__isnull=True
+            )
+        )
+        derivations = linked_derivations(suggestions)
+
         cached = []
         for suggestion in suggestions:
             payload = build_cached_suggestion(
                 suggestion,
                 cve_ids[suggestion.cve_id],
                 containers[suggestion.cve_id],
+                derivations[suggestion.pk],
                 lock,
             )
             if payload is not None:
@@ -383,6 +404,7 @@ def build_cached_suggestion(
     suggestion: CVEDerivationClusterProposal,
     cve_id: str,
     containers: list[Container],
+    derivations: list[NixDerivation],
     lock: SuggestionLock,
 ) -> CachedSuggestion | None:
     assert suggestion.pk in lock.pks
@@ -435,14 +457,6 @@ def build_cached_suggestion(
         affected_products[package_name].cpes.update(
             cpe.name for cpe in affected_product.cpes.all()
         )
-
-    from shared.package_clustering import cluster_packages
-
-    # Cluster derivations not yet linked to a package, so their attributes can be grouped by package.
-    # Most of the time this is a cheap noop, since clustering happens on evaluation and on linkage.
-    cluster_packages(suggestion.derivations.filter(package_link__isnull=True))
-
-    derivations = linked_derivations(suggestion)
 
     packages = suggestion_packages(suggestion, all_versions, derivations)
     maintainer_overlays = list(
