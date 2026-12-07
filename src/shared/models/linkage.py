@@ -17,7 +17,7 @@ from django.utils.functional import classproperty
 from django.utils.translation import gettext_lazy as _
 
 import shared.models.cached
-from shared.models.cve import AffectedProduct, CveRecord, Reference, Version
+from shared.models.cve import AffectedProduct, CveRecord, Version
 from shared.models.nix_evaluation import (
     NixDerivation,
     NixEvaluation,
@@ -539,11 +539,6 @@ class CVEDerivationClusterProposal(TimeStampMixin):
             CVEDerivationClusterProposal.Status.PENDING,
             CVEDerivationClusterProposal.Status.ACCEPTED,
         ]
-
-    @property
-    def references(self) -> list[Reference]:
-        """Get all unique references from all containers of the CVE attached to this suggestion."""
-        return list(Reference.objects.filter(container__cve=self.cve).distinct())
 
     def affected_version_constraints(self) -> models.QuerySet[Version]:
         """
