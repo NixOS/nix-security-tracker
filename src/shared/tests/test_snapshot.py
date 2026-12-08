@@ -1,9 +1,16 @@
 from collections.abc import Callable
 from datetime import timedelta
+from io import StringIO
 from typing import Any
+from unittest import mock
 
 import pytest
+from django.core.management import CommandError, call_command
+from django.db import transaction
+from django.db.backends.utils import CursorWrapper
 
+from shared import snapshot
+from shared.listeners.package_clustering import cluster_after_evaluation
 from shared.models.nix_evaluation import (
     NixChannel,
     NixDerivation,
@@ -11,7 +18,9 @@ from shared.models.nix_evaluation import (
     NixpkgsBranch,
     parse_drv_name,
 )
+from shared.models.package import PackageAttrpath
 from shared.models.snapshot import BranchAttribute
+from shared.package_clustering import cluster_packages
 from shared.snapshot import BranchSnapshot, Outcome, update_branch_snapshot
 
 
@@ -370,3 +379,216 @@ def test_current_excludes_untracked_branches(
     assert list(
         BranchAttribute.objects.current().values_list("attrpath", flat=True)
     ) == ["foo"]
+
+
+@pytest.fixture
+def complete() -> Callable[[NixEvaluation], None]:
+    """Run what follows an evaluation completing, without scheduling suggestion refreshes"""
+
+    def wrapped(evaluation: NixEvaluation) -> None:
+        in_progress = NixEvaluation(state=NixEvaluation.EvaluationState.IN_PROGRESS)
+        with (
+            mock.patch("shared.listeners.package_clustering.pgpubsub.notify"),
+            transaction.atomic(),
+        ):
+            cluster_after_evaluation(old=in_progress, new=evaluation)
+
+    return wrapped
+
+
+def test_completed_evaluation_gets_snapshot(
+    branch: NixpkgsBranch,
+    evaluation: NixEvaluation,
+    make_attr: Callable[..., NixDerivation],
+    complete: Callable[[NixEvaluation], None],
+) -> None:
+    make_attr(evaluation, "foo")
+
+    complete(evaluation)
+
+    assert present() == {"foo": "1.0"}
+    branch.refresh_from_db()
+    assert branch.current_evaluation == evaluation
+
+
+def test_completed_evaluation_snapshot_has_description_and_homepage(
+    evaluation: NixEvaluation,
+    make_attr: Callable[..., NixDerivation],
+    complete: Callable[[NixEvaluation], None],
+) -> None:
+    """
+    Clustering, which also follows an evaluation completing, takes both away from the derivations.
+    """
+    make_attr(evaluation, "foo", description="Foo", homepage="https://foo.org")
+
+    complete(evaluation)
+
+    foo = BranchAttribute.objects.get(attrpath="foo")
+    assert (foo.description, foo.homepage) == ("Foo", "https://foo.org")
+
+
+def test_snapshot_of_clustered_evaluation_has_description_and_homepage(
+    branch: NixpkgsBranch,
+    evaluation: NixEvaluation,
+    make_attr: Callable[..., NixDerivation],
+) -> None:
+    """
+    An evaluation that gets its snapshot late, as on deployment, is clustered already.
+    """
+    make_attr(evaluation, "foo", description="Foo", homepage="https://foo.org")
+    cluster_packages(NixDerivation.objects.filter(parent_evaluation=evaluation))
+
+    update_branch_snapshot(evaluation, branch)
+
+    foo = BranchAttribute.objects.get(attrpath="foo")
+    assert (foo.description, foo.homepage) == ("Foo", "https://foo.org")
+
+
+def test_failed_evaluation_gets_no_snapshot(
+    make_evaluation: Callable[..., NixEvaluation],
+    make_attr: Callable[..., NixDerivation],
+    complete: Callable[[NixEvaluation], None],
+) -> None:
+    evaluation = make_evaluation(state=NixEvaluation.EvaluationState.FAILED)
+    make_attr(evaluation, "foo")
+
+    complete(evaluation)
+
+    assert not BranchAttribute.objects.exists()
+
+
+def test_failing_snapshot_keeps_clustering(
+    evaluation: NixEvaluation,
+    make_attr: Callable[..., NixDerivation],
+    complete: Callable[[NixEvaluation], None],
+) -> None:
+    make_attr(evaluation, "foo")
+
+    with mock.patch(
+        "shared.snapshot._upsert", side_effect=RuntimeError("Snapshot failed")
+    ):
+        complete(evaluation)
+
+    assert not BranchAttribute.objects.exists()
+    assert PackageAttrpath.objects.filter(attrpath="foo").exists()
+
+
+@pytest.fixture
+def fail_snapshot_of() -> Callable[[str], Any]:
+    """Make taking a snapshot of the given branch raise"""
+    upsert = snapshot._upsert
+
+    def wrapped(failing: str) -> Any:
+        def side_effect(
+            cursor: CursorWrapper, branch: str, evaluation: NixEvaluation
+        ) -> None:
+            if branch == failing:
+                raise RuntimeError("Snapshot failed")
+            upsert(cursor, branch, evaluation)
+
+        return mock.patch("shared.snapshot._upsert", side_effect=side_effect)
+
+    return wrapped
+
+
+@pytest.mark.parametrize(
+    "failing,working",
+    [("master", "release-26.05"), ("release-26.05", "master")],
+)
+def test_failing_branch_keeps_snapshots_of_other_branches(
+    make_branch: Callable[..., NixpkgsBranch],
+    evaluation: NixEvaluation,
+    make_attr: Callable[..., NixDerivation],
+    complete: Callable[[NixEvaluation], None],
+    fail_snapshot_of: Callable[[str], Any],
+    failing: str,
+    working: str,
+) -> None:
+    evaluation.on_branches.add(make_branch("release-26.05"))
+    make_attr(evaluation, "foo")
+
+    with fail_snapshot_of(failing):
+        complete(evaluation)
+
+    assert list(BranchAttribute.objects.values_list("branch", "attrpath")) == [
+        (working, "foo")
+    ]
+    assert NixpkgsBranch.objects.get(name=working).current_evaluation == evaluation
+    assert NixpkgsBranch.objects.get(name=failing).current_evaluation is None
+
+
+def test_backfill_branch_snapshots_command_continues_after_failing_branch(
+    make_branch: Callable[..., NixpkgsBranch],
+    make_channel: Callable[..., NixChannel],
+    make_evaluation: Callable[..., NixEvaluation],
+    make_attr: Callable[..., NixDerivation],
+    fail_snapshot_of: Callable[[str], Any],
+) -> None:
+    make_attr(make_evaluation(), "foo")
+    release = make_channel(
+        channel_branch="nixos-26.05",
+        release_branch=make_branch("release-26.05"),
+        state=NixChannel.ChannelState.STABLE,
+    )
+    make_attr(make_evaluation(channel=release), "foo")
+
+    out = StringIO()
+    with (
+        fail_snapshot_of("master"),
+        pytest.raises(CommandError, match="Failed to take snapshots of: master"),
+    ):
+        call_command("backfill_branch_snapshots", stdout=out)
+
+    assert [line.split(" at ")[0] for line in out.getvalue().splitlines()] == [
+        "master: failed",
+        "release-26.05: initialised",
+    ]
+    assert BranchAttribute.objects.get().branch.name == "release-26.05"
+
+
+def test_backfill_branch_snapshots_command(
+    branch: NixpkgsBranch,
+    make_branch: Callable[..., NixpkgsBranch],
+    make_channel: Callable[..., NixChannel],
+    make_evaluation: Callable[..., NixEvaluation],
+    make_attr: Callable[..., NixDerivation],
+) -> None:
+    older = make_evaluation(
+        state=NixEvaluation.EvaluationState.IN_PROGRESS, age=timedelta(days=1)
+    )
+    make_attr(older, "foo", version="1.0")
+    latest = make_evaluation()
+    make_attr(latest, "foo", version="2.0")
+    # Finishing last doesn't make it the latest.
+    older.state = NixEvaluation.EvaluationState.COMPLETED
+    older.save()
+    make_attr(make_evaluation(state=NixEvaluation.EvaluationState.CRASHED), "foo")
+    end_of_life = make_channel(
+        channel_branch="nixos-20.03",
+        release_branch=make_branch("release-20.03"),
+        state=NixChannel.ChannelState.END_OF_LIFE,
+    )
+    make_attr(make_evaluation(channel=end_of_life), "foo")
+    make_channel(
+        channel_branch="nixos-26.05",
+        release_branch=make_branch("release-26.05"),
+        state=NixChannel.ChannelState.STABLE,
+    )
+
+    out = StringIO()
+    call_command("backfill_branch_snapshots", stdout=out)
+
+    assert out.getvalue().splitlines() == [
+        f"master: initialised at {latest}, 1 attributes, 0 removed",
+        "release-26.05: no completed evaluation",
+    ]
+    assert list(BranchAttribute.objects.values_list("branch", "version")) == [
+        ("master", "2.0")
+    ]
+    branch.refresh_from_db()
+    assert branch.current_evaluation == latest
+
+    out = StringIO()
+    call_command("backfill_branch_snapshots", stdout=out)
+
+    assert out.getvalue().splitlines()[0].startswith("master: already_current")
