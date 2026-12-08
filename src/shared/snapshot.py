@@ -18,6 +18,7 @@ from shared.models.nix_evaluation import (
     NixEvaluation,
     NixpkgsBranch,
 )
+from shared.models.package import Package, PackageDerivation
 from shared.models.snapshot import BranchAttribute
 
 logger = logging.getLogger(__name__)
@@ -40,6 +41,8 @@ class Outcome(StrEnum):
     # The snapshot is of an evaluation created later, this one finished late.
     SKIPPED_OLDER = "skipped_older"
     SKIPPED_NOT_COMPLETED = "skipped_not_completed"
+    # With an exception, which is logged.
+    FAILED = "failed"
 
 
 @dataclass
@@ -58,13 +61,22 @@ def update_branch_snapshot(
     """
     Make `evaluation` the snapshot of `branch`, which it is on.
 
-    The branch is updated in its own transaction, together with its `current_evaluation`.
+    The branch is updated atomically, together with its `current_evaluation`.
+    When this is called inside a transaction, as listeners are, the branch stays locked until that transaction ends.
     Doing it again changes nothing.
     """
     if evaluation.state != NixEvaluation.EvaluationState.COMPLETED:
         result = BranchSnapshot(branch.pk, Outcome.SKIPPED_NOT_COMPLETED)
     else:
-        result = _update_branch(evaluation, branch.pk)
+        try:
+            result = _update_branch(evaluation, branch.pk)
+        except Exception:
+            logger.exception(
+                "Failed to take a snapshot of %s from evaluation %s",
+                branch.pk,
+                evaluation,
+            )
+            result = BranchSnapshot(branch.pk, Outcome.FAILED)
     logger.info(
         "Snapshot of %s from evaluation %s: %s, %d attributes, %d removed",
         result.branch,
@@ -141,9 +153,14 @@ def _collect(cursor: CursorWrapper, evaluation: NixEvaluation) -> int:
 
     Systems rarely disagree about an attribute.
     When they do, one derivation describes it: preferably one with metadata, then by `SYSTEM_PREFERENCE`.
+
+    Package clustering moves the description and homepage of a derivation to its package.
+    For a derivation that is clustered already, they are those of the package, which may come from another branch.
     """
     derivations = NixDerivation._meta.db_table
     metadata = NixDerivationMeta._meta.db_table
+    package_links = PackageDerivation._meta.db_table
+    packages = Package._meta.db_table
     # A transaction can take snapshots of several branches, and `ON COMMIT DROP` only happens at its end.
     cursor.execute("DROP TABLE IF EXISTS snapshot_new")
     cursor.execute(
@@ -170,8 +187,8 @@ def _collect(cursor: CursorWrapper, evaluation: NixEvaluation) -> int:
                 p.systems,
                 d.name,
                 {PNAME_SQL} AS pname,
-                m.description,
-                m.homepage,
+                coalesce(m.description, pkg.description) AS description,
+                coalesce(m.homepage, pkg.homepage) AS homepage,
                 {POSITION_SQL} AS position,
                 m.cpe_vendor,
                 m.cpe_product,
@@ -179,6 +196,8 @@ def _collect(cursor: CursorWrapper, evaluation: NixEvaluation) -> int:
             FROM per_attribute p
             JOIN {derivations} d ON d.id = p.representative
             LEFT JOIN {metadata} m ON m.id = d.metadata_id
+            LEFT JOIN {package_links} l ON l.derivation_id = d.id
+            LEFT JOIN {packages} pkg ON pkg.id = l.package_id
         )
         SELECT *,
             CASE WHEN pname = name THEN '' ELSE substr(name, char_length(pname) + 2) END AS version
