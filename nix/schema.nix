@@ -50,7 +50,7 @@ runCommand "nix-security-tracker-openapi-schema"
   ''
     # Run from a writable copy of the source so import-time directory creation in
     # settings.py (EVALUATION_LOGS_DIRECTORY, CVE_CACHE_DIR) succeeds.
-    cp -r ${../src} src
+    cp -r ${nix-security-tracker.src} src
     chmod -R u+w src
 
     export PYTHONPATH="$PWD/src''${PYTHONPATH:+:$PYTHONPATH}"
