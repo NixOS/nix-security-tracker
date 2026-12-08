@@ -89,7 +89,8 @@ class Command(BaseCommand):
 
         with transaction.atomic():
             branches: dict[str, NixpkgsBranch] = {}
-            for name, head in branch_tips.items():
+            # In the order snapshots lock branches, so that the two can't deadlock.
+            for name, head in sorted(branch_tips.items()):
                 branch, _ = NixpkgsBranch.objects.update_or_create(
                     name=name,
                     defaults={"head_sha1_commit": head},
