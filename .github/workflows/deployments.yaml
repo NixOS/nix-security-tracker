@@ -19,6 +19,11 @@ jobs:
             branch: main
           - environment: production
             branch: production
+          # The dedicated host and its support guest
+          - environment: host
+            branch: production
+          - environment: support
+            branch: main
     steps:
       - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
         with:
