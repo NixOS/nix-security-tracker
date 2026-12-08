@@ -497,6 +497,31 @@ def test_gc_preserves_unlinked_derivation_from_latest_eval(
     assert NixDerivation.objects.filter(pk=drv.pk).exists()
 
 
+@pytest.mark.xfail(strict=True, reason="Not implemented")
+def test_gc_deletes_unlinked_derivation_from_superseded_eval_finishing_late(
+    make_evaluation: Callable[..., NixEvaluation],
+    make_drv: Callable[..., NixDerivation],
+) -> None:
+    """
+    An evaluation of an older commit is stale even when it finishes after a newer one.
+    """
+    eval_old = make_evaluation(
+        state=NixEvaluation.EvaluationState.IN_PROGRESS, age=timedelta(days=1)
+    )
+    drv_old = make_drv(evaluation=eval_old)
+
+    eval_new = make_evaluation()
+    drv_new = make_drv(evaluation=eval_new)
+
+    eval_old.state = NixEvaluation.EvaluationState.COMPLETED
+    eval_old.save()
+
+    call_command("garbage_collect", stdout=StringIO())
+
+    assert not NixDerivation.objects.filter(pk=drv_old.pk).exists()
+    assert NixDerivation.objects.filter(pk=drv_new.pk).exists()
+
+
 def test_gc_skips_batch_with_protected_derivation(
     make_drv: Callable[..., NixDerivation],
     make_suggestion: Callable[..., CVEDerivationClusterProposal],
