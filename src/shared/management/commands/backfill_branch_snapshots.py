@@ -29,9 +29,12 @@ class Command(BaseCommand):
                 self.stdout.write(f"{branch}: no completed evaluation")
                 continue
             result = update_branch_snapshot(evaluation, branch)
+            changes = ", ".join(
+                f"{count} {kind}" for kind, count in sorted(result.changes.items())
+            )
             self.stdout.write(
                 f"{branch}: {result.outcome} at {evaluation}, "
-                f"{result.attributes} attributes, {result.removed} removed"
+                f"{result.attributes} attributes, {changes or 'no changes'}"
             )
             if result.outcome == Outcome.FAILED:
                 failed.append(branch.name)

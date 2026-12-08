@@ -6,7 +6,7 @@ The snapshot folds the derivations of a branch's current evaluation into one row
 """
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 
 from django.db import connection, transaction
@@ -19,7 +19,7 @@ from shared.models.nix_evaluation import (
     NixpkgsBranch,
 )
 from shared.models.package import Package, PackageDerivation
-from shared.models.snapshot import BranchAttribute
+from shared.models.snapshot import BranchAttribute, BranchAttributeChange
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +53,8 @@ class BranchSnapshot:
     attributes: int = 0
     # Attributes that were on the branch and aren't in the evaluation
     removed: int = 0
+    # Number of `BranchAttributeChange` by kind
+    changes: dict[str, int] = field(default_factory=dict)
 
 
 def update_branch_snapshot(
@@ -78,12 +80,12 @@ def update_branch_snapshot(
             )
             result = BranchSnapshot(branch.pk, Outcome.FAILED)
     logger.info(
-        "Snapshot of %s from evaluation %s: %s, %d attributes, %d removed",
+        "Snapshot of %s from evaluation %s: %s, %d attributes, changes: %s",
         result.branch,
         evaluation,
         result.outcome,
         result.attributes,
-        result.removed,
+        result.changes,
     )
     return result
 
@@ -112,6 +114,12 @@ def _update_branch(evaluation: NixEvaluation, branch_name: str) -> BranchSnapsho
 
         with connection.cursor() as cursor:
             attributes = _collect(cursor, evaluation)
+            # There's nothing to compare the first snapshot with.
+            changes = (
+                _record_changes(cursor, branch_name, current, evaluation)
+                if current is not None
+                else {}
+            )
             _upsert(cursor, branch_name, evaluation)
             removed = _mark_removed(cursor, branch_name)
 
@@ -123,6 +131,7 @@ def _update_branch(evaluation: NixEvaluation, branch_name: str) -> BranchSnapsho
             Outcome.INITIALISED if current is None else Outcome.ADVANCED,
             attributes,
             removed,
+            changes,
         )
 
 
@@ -208,6 +217,88 @@ def _collect(cursor: CursorWrapper, evaluation: NixEvaluation) -> int:
     count = cursor.rowcount
     cursor.execute("ANALYZE snapshot_new")
     return count
+
+
+# What counts as a metadata change, as SQL expressions over a row `{}`.
+# A package moving to another file does, to another line doesn't.
+META_FIELDS = {
+    "pname": "{}.pname",
+    "homepage": "{}.homepage",
+    "position": "regexp_replace({}.position, ':[0-9]+$', '')",
+    "cpe_vendor": "{}.cpe_vendor",
+    "cpe_product": "{}.cpe_product",
+    "known_vulnerabilities": "{}.known_vulnerabilities",
+}
+
+
+Kind = BranchAttributeChange.Kind
+
+
+def _record_changes(
+    cursor: CursorWrapper,
+    branch: str,
+    old_evaluation: NixEvaluation,
+    new_evaluation: NixEvaluation,
+) -> dict[str, int]:
+    """
+    Compare `snapshot_new` with the rows of the branch, which must not be updated yet.
+    """
+    changed_fields = ", ".join(
+        f"CASE WHEN {expression.format('n')} IS DISTINCT FROM {expression.format('o')} THEN '{name}' END"
+        for name, expression in META_FIELDS.items()
+    )
+    cursor.execute(
+        f"""
+        WITH compared AS (
+            SELECT
+                coalesce(n.attrpath, o.attrpath) AS attrpath,
+                n.attrpath IS NOT NULL AS in_new,
+                coalesce(o.present, FALSE) AS in_old,
+                o.version AS old_version,
+                n.version AS new_version,
+                array_remove(ARRAY[{changed_fields}]::varchar[], NULL) AS changed_fields
+            FROM snapshot_new n
+            FULL JOIN (
+                SELECT * FROM {BranchAttribute._meta.db_table} WHERE branch_id = %(branch)s
+            ) o ON o.attrpath = n.attrpath
+        ),
+        classified AS (
+            SELECT *,
+                CASE
+                    WHEN in_new AND NOT in_old THEN '{Kind.ADDED}'
+                    WHEN in_old AND NOT in_new THEN '{Kind.REMOVED}'
+                    WHEN NOT in_new THEN NULL
+                    WHEN new_version <> old_version THEN '{Kind.VERSION_CHANGED}'
+                    WHEN cardinality(changed_fields) > 0 THEN '{Kind.META_CHANGED}'
+                END AS kind
+            FROM compared
+        )
+        INSERT INTO {BranchAttributeChange._meta.db_table}
+            (branch_id, attrpath, kind, old_version, new_version, changed_fields,
+             old_evaluation_id, new_evaluation_id, created_at)
+        SELECT
+            %(branch)s,
+            attrpath,
+            kind,
+            old_version,
+            new_version,
+            CASE
+                WHEN kind IN ('{Kind.VERSION_CHANGED}', '{Kind.META_CHANGED}') THEN changed_fields
+                ELSE '{{}}'
+            END,
+            %(old)s,
+            %(new)s,
+            now()
+        FROM classified
+        WHERE kind IS NOT NULL
+        RETURNING kind
+        """,
+        {"branch": branch, "old": old_evaluation.pk, "new": new_evaluation.pk},
+    )
+    counts: dict[str, int] = {}
+    for (kind,) in cursor.fetchall():
+        counts[kind] = counts.get(kind, 0) + 1
+    return counts
 
 
 def _upsert(cursor: CursorWrapper, branch: str, evaluation: NixEvaluation) -> None:
