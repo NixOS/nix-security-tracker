@@ -60,6 +60,15 @@ from shared.models.linkage import (
             200,
             None,
         ),
+        (
+            CVEDerivationClusterProposal.Status.PENDING,
+            CVEDerivationClusterProposal.Status.REJECTED,
+            {
+                "rejection_reason": CVEDerivationClusterProposal.RejectionReason.FIXED_IN_NIXPKGS
+            },
+            200,
+            None,
+        ),
     ],
 )
 def test_suggestion_change_state(

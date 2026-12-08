@@ -159,6 +159,35 @@ def test_dismiss_not_in_nixpkgs_transitions_and_shows_reason(
 
 
 @pytest.mark.django_db
+def test_dismiss_fixed_in_nixpkgs_shows_reason_and_logs_activity(
+    live_server: LiveServer,
+    as_committer: Page,
+    make_cached_suggestion: Callable[..., CVEDerivationClusterProposal],
+) -> None:
+    """
+    Dismissing with "Fixed in Nixpkgs" needs no comment, shows the reason next to the status, and records it in the activity log.
+    """
+    suggestion = make_cached_suggestion(
+        status=CVEDerivationClusterProposal.Status.PENDING
+    )
+    as_committer.goto(live_server.url + SUGGESTION_DETAIL + f"/{suggestion.pk}")
+    actions = as_committer.get_by_test_id(f"suggestion-{suggestion.pk}-status-actions")
+
+    actions.get_by_role("button", name="Dismiss").click()
+    as_committer.get_by_role("menuitem", name="Fixed in Nixpkgs").click()
+
+    expect(as_committer.get_by_text("Dismissed (fixed in Nixpkgs)")).to_be_visible()
+
+    as_committer.get_by_test_id(
+        f"suggestion-{suggestion.pk}-activity-log-toggle"
+    ).click()
+    activity_log = as_committer.get_by_test_id(
+        f"suggestion-{suggestion.pk}-activity-log"
+    )
+    expect(activity_log.get_by_text("fixed in Nixpkgs")).to_be_visible()
+
+
+@pytest.mark.django_db
 def test_dismiss_with_comment_disabled_without_existing_comment(
     live_server: LiveServer,
     as_committer: Page,

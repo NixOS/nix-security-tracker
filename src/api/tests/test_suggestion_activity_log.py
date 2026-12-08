@@ -145,3 +145,39 @@ def test_rematch_dismissal_is_not_attributed_to_anyone(
         and e["status_value"] == CVEDerivationClusterProposal.Status.REJECTED
     )
     assert dismissal["username"] is None
+
+
+def test_dismissal_reason_appears_in_activity_log(
+    cached_suggestion: CVEDerivationClusterProposal,
+    committer_client: APIClient,
+) -> None:
+    response = committer_client.post(
+        reverse(
+            "cvederivationclusterproposal-status",
+            kwargs={"pk": cached_suggestion.pk},
+        ),
+        {
+            "status": CVEDerivationClusterProposal.Status.REJECTED,
+            "rejection_reason": CVEDerivationClusterProposal.RejectionReason.FIXED_IN_NIXPKGS,
+        },
+        format="json",
+    )
+    assert response.status_code == 200
+    response = committer_client.get(
+        reverse(
+            "cvederivationclusterproposal-detail",
+            kwargs={"pk": cached_suggestion.pk},
+        ),
+        {"activity_log": "true"},
+    )
+    assert response.status_code == 200
+    dismissal = next(
+        e
+        for e in response.data["activity_log"]
+        if e["action"] == "update"
+        and e["status_value"] == CVEDerivationClusterProposal.Status.REJECTED
+    )
+    assert (
+        dismissal["rejection_reason"]
+        == CVEDerivationClusterProposal.RejectionReason.FIXED_IN_NIXPKGS.label
+    )
