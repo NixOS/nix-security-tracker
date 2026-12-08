@@ -1,9 +1,14 @@
 from collections.abc import Callable
 from datetime import timedelta
+from io import StringIO
 from typing import Any
+from unittest import mock
 
 import pytest
+from django.core.management import call_command
+from django.db import transaction
 
+from shared.listeners.package_clustering import cluster_after_evaluation
 from shared.models.nix_evaluation import (
     NixChannel,
     NixDerivation,
@@ -11,6 +16,7 @@ from shared.models.nix_evaluation import (
     NixpkgsBranch,
     parse_drv_name,
 )
+from shared.models.package import PackageAttrpath
 from shared.models.snapshot import BranchAttribute
 from shared.snapshot import BranchSnapshot, Outcome, update_branch_snapshot
 
@@ -397,3 +403,127 @@ def test_current_excludes_untracked_branches(
     assert list(
         BranchAttribute.objects.current().values_list("attrpath", flat=True)
     ) == ["foo"]
+
+
+@pytest.fixture
+def complete() -> Callable[[NixEvaluation], None]:
+    """Run what follows an evaluation completing, without scheduling suggestion refreshes"""
+
+    def wrapped(evaluation: NixEvaluation) -> None:
+        in_progress = NixEvaluation(state=NixEvaluation.EvaluationState.IN_PROGRESS)
+        with (
+            mock.patch("shared.listeners.package_clustering.pgpubsub.notify"),
+            transaction.atomic(),
+        ):
+            cluster_after_evaluation(old=in_progress, new=evaluation)
+
+    return wrapped
+
+
+def test_completed_evaluation_gets_snapshot(
+    branch: NixpkgsBranch,
+    evaluation: NixEvaluation,
+    make_attr: Callable[..., NixDerivation],
+    complete: Callable[[NixEvaluation], None],
+) -> None:
+    make_attr(evaluation, "foo")
+
+    complete(evaluation)
+
+    assert present() == {"foo": "1.0"}
+    branch.refresh_from_db()
+    assert branch.current_evaluation == evaluation
+
+
+def test_failed_evaluation_gets_no_snapshot(
+    make_evaluation: Callable[..., NixEvaluation],
+    make_attr: Callable[..., NixDerivation],
+    complete: Callable[[NixEvaluation], None],
+) -> None:
+    evaluation = make_evaluation(state=NixEvaluation.EvaluationState.FAILED)
+    make_attr(evaluation, "foo")
+
+    complete(evaluation)
+
+    assert not BranchAttribute.objects.exists()
+
+
+def test_failing_snapshot_keeps_clustering(
+    evaluation: NixEvaluation,
+    make_attr: Callable[..., NixDerivation],
+    complete: Callable[[NixEvaluation], None],
+) -> None:
+    make_attr(evaluation, "foo")
+
+    with mock.patch(
+        "shared.snapshot._upsert", side_effect=RuntimeError("Snapshot failed")
+    ):
+        complete(evaluation)
+
+    assert not BranchAttribute.objects.exists()
+    assert PackageAttrpath.objects.filter(attrpath="foo").exists()
+
+
+def test_update_branch_snapshots_command(
+    branch: NixpkgsBranch,
+    make_branch: Callable[..., NixpkgsBranch],
+    make_channel: Callable[..., NixChannel],
+    make_evaluation: Callable[..., NixEvaluation],
+    make_attr: Callable[..., NixDerivation],
+) -> None:
+    older = make_evaluation(
+        state=NixEvaluation.EvaluationState.IN_PROGRESS, age=timedelta(days=1)
+    )
+    make_attr(older, "foo", version="1.0")
+    latest = make_evaluation()
+    make_attr(latest, "foo", version="2.0")
+    # Finishing last doesn't make it the latest.
+    older.state = NixEvaluation.EvaluationState.COMPLETED
+    older.save()
+    make_attr(make_evaluation(state=NixEvaluation.EvaluationState.CRASHED), "foo")
+    end_of_life = make_channel(
+        channel_branch="nixos-20.03",
+        release_branch=make_branch("release-20.03"),
+        state=NixChannel.ChannelState.END_OF_LIFE,
+    )
+    make_attr(make_evaluation(channel=end_of_life), "foo")
+    make_channel(
+        channel_branch="nixos-26.05",
+        release_branch=make_branch("release-26.05"),
+        state=NixChannel.ChannelState.STABLE,
+    )
+
+    out = StringIO()
+    call_command("update_branch_snapshots", stdout=out)
+
+    assert out.getvalue().splitlines() == [
+        f"master: initialised at {latest}, 1 attributes, 0 removed",
+        "release-26.05: no completed evaluation",
+    ]
+    assert list(BranchAttribute.objects.values_list("branch", "version")) == [
+        ("master", "2.0")
+    ]
+    branch.refresh_from_db()
+    assert branch.current_evaluation == latest
+
+    out = StringIO()
+    call_command("update_branch_snapshots", stdout=out)
+
+    assert out.getvalue().splitlines()[0].startswith("master: already_current")
+
+
+def test_update_branch_snapshots_command_allows_shrinking(
+    make_evaluation: Callable[..., NixEvaluation],
+    make_attr: Callable[..., NixDerivation],
+) -> None:
+    old = make_evaluation(age=timedelta(days=1))
+    for attribute in ["a", "b", "c"]:
+        make_attr(old, attribute)
+    update_branch_snapshot(old)
+    make_attr(make_evaluation(), "a")
+
+    call_command("update_branch_snapshots", stdout=StringIO())
+    assert present() == {"a": "1.0", "b": "1.0", "c": "1.0"}
+
+    call_command("update_branch_snapshots", "--allow-shrinking", stdout=StringIO())
+    assert present() == {"a": "1.0"}
