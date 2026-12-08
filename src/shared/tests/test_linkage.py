@@ -109,6 +109,29 @@ def test_eol_channel_produces_no_matches(
     assert proposal.derivations.count() == 0
 
 
+@pytest.mark.xfail(strict=True, reason="Not implemented")
+def test_link_latest_eval_by_creation_not_completion(
+    make_container: Callable[..., Container],
+    make_evaluation: Callable[..., NixEvaluation],
+    make_drv: Callable[..., NixDerivation],
+) -> None:
+    """
+    Check that an evaluation of an older commit isn't matched when it finishes after a newer one.
+    """
+    older = make_evaluation(
+        state=NixEvaluation.EvaluationState.IN_PROGRESS, age=timedelta(days=1)
+    )
+    make_drv(evaluation=older, pname="foobar", version="1.0")
+    newer = make_evaluation()
+    make_drv(evaluation=newer, pname="foobar", version="2.0")
+    older.state = NixEvaluation.EvaluationState.COMPLETED
+    older.save()
+
+    assert build_new_links(make_container(package_name="foo"))
+    suggestion = CVEDerivationClusterProposal.objects.get()
+    assert list(suggestion.derivations.values_list("name", flat=True)) == ["foobar-2.0"]
+
+
 def test_evaluation_latest_only_on_untracked_branch_produces_no_matches(
     make_container: Callable[..., Container],
     make_branch: Callable[..., NixpkgsBranch],
