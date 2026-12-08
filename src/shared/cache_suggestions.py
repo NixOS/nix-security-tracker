@@ -13,7 +13,7 @@ from pydantic import BaseModel, field_serializer
 
 from shared.models import NixDerivation, NixMaintainer
 from shared.models.cached import CachedSuggestions
-from shared.models.cve import AffectedProduct, Metric, Reference, Version
+from shared.models.cve import AffectedProduct, Metric, Reference
 from shared.models.linkage import (
     CVEDerivationClusterProposal,
     MaintainerOverlay,
@@ -21,6 +21,8 @@ from shared.models.linkage import (
     ReferenceUrlOverlay,
 )
 from shared.models.package import Package as PackageModel
+from shared.versions import Status as VersionStatus
+from shared.versions import classify, products_from_rows
 
 logger = logging.getLogger(__name__)
 
@@ -50,7 +52,8 @@ class CachedSuggestion(BaseModel):
 
     class PackageOnBranch(BaseModel):
         version: str | None
-        status: Version.Status | None
+        # What the CVE record says about this version.
+        status: VersionStatus | None
         updated: datetime | None
         src_position: str | None
 
@@ -196,7 +199,7 @@ def linked_derivations(suggestion: CVEDerivationClusterProposal) -> list[NixDeri
 
 def suggestion_packages(
     suggestion: CVEDerivationClusterProposal,
-    version_constraints: list[Version],
+    affected_products: Iterable[AffectedProduct],
     derivations: list[NixDerivation],
 ) -> dict[str, CachedSuggestion.StatusPackage]:
     """
@@ -205,7 +208,7 @@ def suggestion_packages(
     An added package that is in no tracked channel has no links, and is left out.
     """
     return categorize_packages(
-        channel_structure(version_constraints, derivations),
+        channel_structure(affected_products, derivations),
         # Not `suggestion.package_overlays.all()`, which could return stale prefetched overlays.
         PackageOverlay.objects.filter(suggestion=suggestion),
     )
@@ -312,7 +315,6 @@ def cache_suggestion(suggestion: CVEDerivationClusterProposal) -> None:
         return
 
     affected_products: dict[str, CachedSuggestion.AffectedProduct] = {}
-    all_versions = list()
 
     prefetched_affected_products = (
         AffectedProduct.objects.filter(
@@ -330,7 +332,6 @@ def cache_suggestion(suggestion: CVEDerivationClusterProposal) -> None:
         # NOTE(@fricklerhandwerk): Satisfy the static typecheck that doesn't know we already filtered those out...
         assert package_name is not None
         versions = list(affected_product.versions.all())
-        all_versions.extend(versions)
 
         if package_name not in affected_products:
             affected_products[package_name] = CachedSuggestion.AffectedProduct()
@@ -353,7 +354,9 @@ def cache_suggestion(suggestion: CVEDerivationClusterProposal) -> None:
     prefetched_metrics = Metric.objects.filter(container__cve=suggestion.cve).order_by(
         "-format"
     )
-    packages = suggestion_packages(suggestion, all_versions, derivations)
+    packages = suggestion_packages(
+        suggestion, prefetched_affected_products, derivations
+    )
     maintainer_overlays = list(
         suggestion.maintainer_overlays.select_related("maintainer").all()
     )
@@ -392,17 +395,6 @@ def cache_suggestion(suggestion: CVEDerivationClusterProposal) -> None:
         logger.info("CVE '%s' suggestion cache updated", suggestion.cve.cve_id)
 
 
-def is_version_affected(version_statuses: list[str]) -> Version.Status:
-    """
-    Returns the highest priority status from the list of version constraints.
-    Priority: Affected > Unknown > Unaffected.
-    """
-    return max(
-        (Version.Status(status) for status in version_statuses),
-        default=Version.Status.UNKNOWN,
-    )
-
-
 def get_src_position(derivation: NixDerivation) -> str | None:
     """
     Get the GitHub URL pointing to the exact source file used for the evaluation of this derivation.
@@ -437,11 +429,14 @@ def src_position_url(commit_sha1: str, position: str | None) -> str | None:
 
 
 def channel_structure(
-    version_constraints: list[Version], derivations: list[NixDerivation]
+    affected_products: Iterable[AffectedProduct], derivations: list[NixDerivation]
 ) -> dict[str, CachedSuggestion.Package]:
     """
-    For a list of derivations and a list of version constraints that all belong to the same package, massage the data so that it can be rendered easily in the suggestions view
+    Massage the given derivations so that they can be rendered easily in the suggestions view.
+    Each gets the status its version has according to the affected products of the CVE.
     """
+    products = products_from_rows(affected_products)
+    statuses: dict[str, VersionStatus] = {}
     packages = dict()
     for derivation in derivations:
         attribute_path = derivation.attribute
@@ -455,9 +450,10 @@ def channel_structure(
             packages[attribute_path].maintainer_ids = [
                 m.github_id for m in derivation.metadata.prefetched_maintainers
             ]
-        status = is_version_affected(
-            [c.affects(package_version) for c in version_constraints]
-        )
+        if package_version not in statuses:
+            # We don't know which of the products the package is.
+            statuses[package_version] = classify(package_version, products).status
+        status = statuses[package_version]
         src_position = get_src_position(derivation)
         updated = derivation.parent_evaluation.updated_at
         for branch in derivation.parent_evaluation.on_branches.all():

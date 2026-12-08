@@ -17,7 +17,7 @@ from django.utils.functional import classproperty
 from django.utils.translation import gettext_lazy as _
 
 import shared.models.cached
-from shared.models.cve import AffectedProduct, CveRecord, Reference, Version
+from shared.models.cve import AffectedProduct, CveRecord, Reference
 from shared.models.nix_evaluation import (
     NixDerivation,
     NixEvaluation,
@@ -549,16 +549,15 @@ class CVEDerivationClusterProposal(TimeStampMixin):
         """Get all unique references from all containers of the CVE attached to this suggestion."""
         return list(Reference.objects.filter(container__cve=self.cve).distinct())
 
-    def affected_version_constraints(self) -> models.QuerySet[Version]:
+    def affected_products(self) -> models.QuerySet[AffectedProduct]:
         """
-        All version constraints of the products affected by the suggestion's CVE.
+        The products affected by the suggestion's CVE, with their versions.
         Lazy, so it costs nothing unless used.
         """
-        return Version.objects.filter(
-            Q(affectedproduct__package_name__isnull=False)
-            | Q(affectedproduct__product__isnull=False),
-            affectedproduct__container__cve=self.cve,
-        )
+        return AffectedProduct.objects.filter(
+            Q(package_name__isnull=False) | Q(product__isnull=False),
+            container__cve=self.cve,
+        ).prefetch_related("versions")
 
     @property
     def is_cache_stale(self) -> bool:
@@ -957,9 +956,7 @@ class CVEDerivationClusterProposal(TimeStampMixin):
         )
 
         derivations = linked_derivations(self)
-        packages = suggestion_packages(
-            self, list(self.affected_version_constraints()), derivations
-        )
+        packages = suggestion_packages(self, self.affected_products(), derivations)
         maintainers = categorize_maintainers(
             packages,
             self.maintainer_overlays.select_related("maintainer"),
