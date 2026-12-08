@@ -6,8 +6,8 @@ from pydantic import BaseModel
 
 from shared.cache_suggestions import src_position_url
 from shared.models.linkage import CVEDerivationClusterProposal, PackageOverlay
-from shared.models.nix_evaluation import NixDerivation, NixEvaluation
 from shared.models.package import PackageAttrpath
+from shared.models.snapshot import BranchAttribute
 
 
 class MissingCPEs(BaseModel):
@@ -23,7 +23,7 @@ class MissingCPEs(BaseModel):
 
 def missing_cpes() -> list[MissingCPEs]:
     """
-    List CPEs that validated suggestions tie to packages, but aren't declared on those packages in the latest evaluation of any current branch.
+    List CPEs that validated suggestions tie to packages, but aren't declared on those packages in the snapshot of any current branch.
     """
 
     # Get all curated matches
@@ -72,7 +72,7 @@ def missing_cpes() -> list[MissingCPEs]:
         for attribute in attrs:
             candidates[attribute] |= cpe_info[proposal]
 
-    # Collect CPE information from latest known derivations
+    # Collect CPE information from what the attributes currently are on each branch
     declared: dict[str, set[MissingCPEs.CPE]] = {}
     positions: dict[str, set[str]] = defaultdict(set)
     for (
@@ -81,15 +81,16 @@ def missing_cpes() -> list[MissingCPEs]:
         position,
         vendor,
         product,
-    ) in NixDerivation.objects.filter(
-        attribute__in=candidates,
-        parent_evaluation__in=NixEvaluation.objects.latest_completed_per_branch(),
-    ).values_list(
-        "attribute",
-        "parent_evaluation__commit_sha1",
-        "metadata__position",
-        "metadata__cpe_vendor",
-        "metadata__cpe_product",
+    ) in (
+        BranchAttribute.objects.current()
+        .filter(attrpath__in=candidates)
+        .values_list(
+            "attrpath",
+            "evaluation__commit_sha1",
+            "position",
+            "cpe_vendor",
+            "cpe_product",
+        )
     ):
         cpes = declared.setdefault(attribute, set())
         if vendor and product:

@@ -422,11 +422,12 @@ def src_position_url(commit_sha1: str, position: str | None) -> str | None:
     if position:
         rev = urllib.parse.quote(commit_sha1)
         # position is something like `/tmp/tmpfh7ff2xs/pkgs/development/python-modules/qemu/default.nix:67`
+        # or already relative to Nixpkgs, as in `BranchAttribute`.
         position_match = re.match(
             # FIXME the location of the eval store is going to be configurable in the future.
             # https://github.com/Nix-Security-WG/nix-security-tracker/pull/451
             # Ideally the position field is already relative to the location.
-            r"/tmp/[^/]+/(.+):(\d+)",
+            r"(?:/tmp/[^/]+/)?([^/].*):(\d+)",
             position,
         )
         if position_match:
