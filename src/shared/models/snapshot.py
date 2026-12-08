@@ -1,5 +1,6 @@
 from django.contrib.postgres import fields
 from django.db import models
+from django.utils.translation import gettext_lazy as _
 
 from shared.models.nix_evaluation import NixChannel, NixEvaluation, NixpkgsBranch
 
@@ -69,3 +70,54 @@ class BranchAttribute(models.Model):
     def __str__(self) -> str:
         absent = "" if self.present else " (absent)"
         return f"{self.branch_id}:{self.attrpath} {self.version}{absent}"
+
+
+class BranchAttributeChange(models.Model):
+    """
+    What changed about an attribute on a branch from one snapshot to the next.
+    At most one per attribute and snapshot.
+    """
+
+    class Kind(models.TextChoices):
+        ADDED = "added", _("added")
+        REMOVED = "removed", _("removed")
+        VERSION_CHANGED = "version_changed", _("version changed")
+        # The version stayed the same.
+        META_CHANGED = "meta_changed", _("metadata changed")
+
+    # Covered by the index on (branch, attrpath).
+    branch = models.ForeignKey(
+        NixpkgsBranch,
+        on_delete=models.CASCADE,
+        related_name="attribute_changes",
+        db_index=False,
+    )
+    attrpath = models.CharField(max_length=255)
+    kind = models.CharField(max_length=32, choices=Kind.choices)
+    # For an added attribute that was on the branch before, the old version is the one it had last.
+    old_version = models.CharField(max_length=255, null=True)
+    new_version = models.CharField(max_length=255, null=True)
+    # Which of `shared.snapshot.META_FIELDS` changed, also alongside a version change.
+    changed_fields = fields.ArrayField(models.CharField(max_length=64), default=list)
+    old_evaluation = models.ForeignKey(
+        NixEvaluation, on_delete=models.PROTECT, related_name="+"
+    )
+    # Covered by the index on (new_evaluation, branch).
+    new_evaluation = models.ForeignKey(
+        NixEvaluation, on_delete=models.PROTECT, related_name="+", db_index=False
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:  # type: ignore[override]
+        indexes = [
+            models.Index(
+                fields=["new_evaluation", "branch"],
+                name="branchattrchange_eval_branch",
+            ),
+            models.Index(
+                fields=["branch", "attrpath"], name="branchattrchange_branch_attr"
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.branch_id}:{self.attrpath} {self.kind}"

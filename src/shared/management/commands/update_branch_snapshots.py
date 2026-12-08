@@ -40,7 +40,10 @@ class Command(BaseCommand):
                 branches=[branch],
                 allow_shrinking=options["allow_shrinking"],
             )
+            changes = ", ".join(
+                f"{count} {kind}" for kind, count in sorted(result.changes.items())
+            )
             self.stdout.write(
                 f"{branch}: {result.outcome} at {evaluation}, "
-                f"{result.attributes} attributes, {result.removed} removed"
+                f"{result.attributes} attributes, {changes or 'no changes'}"
             )
