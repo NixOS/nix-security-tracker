@@ -1,4 +1,5 @@
 import os
+import time
 from collections.abc import Callable, Generator
 from contextlib import AbstractContextManager, contextmanager
 from typing import Any
@@ -13,7 +14,7 @@ from django.contrib.auth.models import User
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import redirect
 from django.urls import reverse
-from playwright.sync_api import Page
+from playwright.sync_api import Page, Request, Response
 from pytest_django.live_server_helper import LiveServer
 
 pytest_plugins = ["shared.tests.conftest"]
@@ -67,6 +68,19 @@ def logged_in_as(
     mock_oauth_login: Callable[[User], _patch],
     page: Page,
 ) -> Callable[..., AbstractContextManager[Page]]:
+    pending: set[Request] = set()
+
+    def forget_previous_document(response: Response) -> None:
+        request = response.request
+        if request.is_navigation_request() and request.frame == page.main_frame:
+            # A new document replaces the current one, whose requests end without an event.
+            pending.clear()
+
+    page.on("request", lambda request: pending.add(request))
+    page.on("response", forget_previous_document)
+    page.on("requestfinished", lambda request: pending.discard(request))
+    page.on("requestfailed", lambda request: pending.discard(request))
+
     @contextmanager
     def wrapped(user: User) -> Generator[Page]:
         with mock_oauth_login(user):
@@ -74,5 +88,10 @@ def logged_in_as(
             # https://github.com/pennersr/django-allauth/blob/main/allauth/socialaccount/providers/oauth/urls.py#L11
             page.goto(live_server.url + reverse(f"{GitHubProvider.id}_login"))
             yield page
+            # Optimistic updates let a test end while its request still runs on the live server.
+            # Wait for it, or it races the database flush at teardown.
+            deadline = time.monotonic() + 10
+            while pending and time.monotonic() < deadline:
+                page.wait_for_timeout(50)
 
     return wrapped
