@@ -42,11 +42,12 @@ Guest names, addresses, sizes and disks are all in [`dedicated/topology.nix`](./
   - staging
   - production: separate volume for postgres data that can be snapshotted on the host.
 
-All machines can be built with `nix-build -A dedicated-<host|production|staging|support>.config.system.build.toplevel` from ../default.nix and deployed with `infra/deploy.sh` from the repository root.
+All machines can be built with `nix-build -A systems.dedicated-<host|production|staging|support>` from ../default.nix and deployed with `infra/deploy.sh` from the repository root.
 
 Serial console, from the host: `socat -,raw,echo=0,escape=0x1d UNIX-CONNECT:/run/vm-<name>/serial.sock` (`Ctrl-]` to exit).
 
-CI only deploys production and staging. Try changes to the host's network with `test` first: a reboot undoes it.
+CI deploys the support guest on every merge to `main`, and the host on every merge to `production`.
+Try changes to the host's network with `test` before merging: a reboot undoes it.
 
 ```bash
 infra/deploy.sh test host
