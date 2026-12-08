@@ -109,7 +109,6 @@ def test_eol_channel_produces_no_matches(
     assert proposal.derivations.count() == 0
 
 
-@pytest.mark.xfail(strict=True, reason="Not implemented")
 def test_link_latest_eval_by_creation_not_completion(
     make_container: Callable[..., Container],
     make_evaluation: Callable[..., NixEvaluation],
