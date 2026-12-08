@@ -497,7 +497,6 @@ def test_gc_preserves_unlinked_derivation_from_latest_eval(
     assert NixDerivation.objects.filter(pk=drv.pk).exists()
 
 
-@pytest.mark.xfail(strict=True, reason="Not implemented")
 def test_gc_deletes_unlinked_derivation_from_superseded_eval_finishing_late(
     make_evaluation: Callable[..., NixEvaluation],
     make_drv: Callable[..., NixDerivation],
