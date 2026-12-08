@@ -96,6 +96,20 @@ rec {
       topology = dedicated-topology;
       guest = dedicated-topology.guests.${name};
     };
+  # Every NixOS system and guest installer above, as derivations, for CI to evaluate:
+  # `nix-instantiate -A systems`, or `nix-build -A systems.<name>` for one of them.
+  systems =
+    builtins.mapAttrs (_: system: system.config.system.build.toplevel) {
+      inherit
+        staging
+        production
+        dedicated-host
+        dedicated-production
+        dedicated-staging
+        dedicated-support
+        ;
+    }
+    // pkgs.lib.mapAttrs' (name: pkgs.lib.nameValuePair "install-${name}") dedicated-install;
   nixos =
     configuration: specialArgs:
     import (pkgs.path + "/nixos/lib/eval-config.nix") {
