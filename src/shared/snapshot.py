@@ -45,6 +45,8 @@ class Outcome(StrEnum):
     SKIPPED_NOT_COMPLETED = "skipped_not_completed"
     # See `MAX_REMOVED_SHARE`
     SKIPPED_SHRUNK = "skipped_shrunk"
+    # With an exception, which is logged.
+    FAILED = "failed"
 
 
 @dataclass
@@ -68,6 +70,7 @@ def update_branch_snapshot(
     Make `evaluation` the snapshot of each branch it is on, or of `branches`.
 
     Each branch is updated in its own transaction, together with its `current_evaluation`.
+    One that fails doesn't keep the others from being updated.
     Doing it again changes nothing.
     """
     evaluation = NixEvaluation.objects.get(pk=evaluation.pk)
@@ -78,7 +81,15 @@ def update_branch_snapshot(
         if evaluation.state != NixEvaluation.EvaluationState.COMPLETED:
             result = BranchSnapshot(branch.pk, Outcome.SKIPPED_NOT_COMPLETED)
         else:
-            result = _update_branch(evaluation, branch.pk, allow_shrinking)
+            try:
+                result = _update_branch(evaluation, branch.pk, allow_shrinking)
+            except Exception:
+                logger.exception(
+                    "Failed to take a snapshot of %s from evaluation %s",
+                    branch.pk,
+                    evaluation,
+                )
+                result = BranchSnapshot(branch.pk, Outcome.FAILED)
         logger.info(
             "Snapshot of %s from evaluation %s: %s, %d attributes, changes: %s",
             result.branch,

@@ -5,9 +5,11 @@ from typing import Any
 from unittest import mock
 
 import pytest
-from django.core.management import call_command
+from django.core.management import CommandError, call_command
 from django.db import transaction
+from django.db.backends.utils import CursorWrapper
 
+from shared import snapshot
 from shared.listeners.package_clustering import cluster_after_evaluation
 from shared.models.nix_evaluation import (
     NixChannel,
@@ -545,6 +547,79 @@ def test_failing_snapshot_keeps_clustering(
 
     assert not BranchAttribute.objects.exists()
     assert PackageAttrpath.objects.filter(attrpath="foo").exists()
+
+
+@pytest.fixture
+def fail_snapshot_of() -> Callable[[str], Any]:
+    """Make taking a snapshot of the given branch raise"""
+    upsert = snapshot._upsert
+
+    def wrapped(failing: str) -> Any:
+        def side_effect(
+            cursor: CursorWrapper, branch: str, evaluation: NixEvaluation
+        ) -> None:
+            if branch == failing:
+                raise RuntimeError("Snapshot failed")
+            upsert(cursor, branch, evaluation)
+
+        return mock.patch("shared.snapshot._upsert", side_effect=side_effect)
+
+    return wrapped
+
+
+@pytest.mark.parametrize(
+    "failing,working",
+    [("master", "release-26.05"), ("release-26.05", "master")],
+)
+def test_failing_branch_keeps_snapshots_of_other_branches(
+    make_branch: Callable[..., NixpkgsBranch],
+    evaluation: NixEvaluation,
+    make_attr: Callable[..., NixDerivation],
+    complete: Callable[[NixEvaluation], None],
+    fail_snapshot_of: Callable[[str], Any],
+    failing: str,
+    working: str,
+) -> None:
+    evaluation.on_branches.add(make_branch("release-26.05"))
+    make_attr(evaluation, "foo")
+
+    with fail_snapshot_of(failing):
+        complete(evaluation)
+
+    assert list(BranchAttribute.objects.values_list("branch", "attrpath")) == [
+        (working, "foo")
+    ]
+    assert NixpkgsBranch.objects.get(name=working).current_evaluation == evaluation
+    assert NixpkgsBranch.objects.get(name=failing).current_evaluation is None
+
+
+def test_update_branch_snapshots_command_continues_after_failing_branch(
+    make_branch: Callable[..., NixpkgsBranch],
+    make_channel: Callable[..., NixChannel],
+    make_evaluation: Callable[..., NixEvaluation],
+    make_attr: Callable[..., NixDerivation],
+    fail_snapshot_of: Callable[[str], Any],
+) -> None:
+    make_attr(make_evaluation(), "foo")
+    release = make_channel(
+        channel_branch="nixos-26.05",
+        release_branch=make_branch("release-26.05"),
+        state=NixChannel.ChannelState.STABLE,
+    )
+    make_attr(make_evaluation(channel=release), "foo")
+
+    out = StringIO()
+    with (
+        fail_snapshot_of("master"),
+        pytest.raises(CommandError, match="Failed to take snapshots of: master"),
+    ):
+        call_command("update_branch_snapshots", stdout=out)
+
+    assert [line.split(" at ")[0] for line in out.getvalue().splitlines()] == [
+        "master: failed",
+        "release-26.05: initialised",
+    ]
+    assert BranchAttribute.objects.get().branch.name == "release-26.05"
 
 
 def test_update_branch_snapshots_command(

@@ -1,10 +1,10 @@
 from argparse import ArgumentParser
 from typing import Any
 
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 
 from shared.models.nix_evaluation import NixChannel, NixEvaluation, NixpkgsBranch
-from shared.snapshot import update_branch_snapshot
+from shared.snapshot import Outcome, update_branch_snapshot
 
 
 class Command(BaseCommand):
@@ -24,6 +24,7 @@ class Command(BaseCommand):
         branches = NixpkgsBranch.objects.filter(
             channels__state__in=NixChannel.TRACKED_STATES
         ).distinct()
+        failed = []
         for branch in branches.order_by("name"):
             evaluation = (
                 NixEvaluation.objects.filter(
@@ -47,3 +48,7 @@ class Command(BaseCommand):
                 f"{branch}: {result.outcome} at {evaluation}, "
                 f"{result.attributes} attributes, {changes or 'no changes'}"
             )
+            if result.outcome == Outcome.FAILED:
+                failed.append(branch.name)
+        if failed:
+            raise CommandError(f"Failed to take snapshots of: {', '.join(failed)}")
