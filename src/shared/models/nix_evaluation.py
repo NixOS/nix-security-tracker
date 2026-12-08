@@ -151,6 +151,11 @@ class NixpkgsBranch(models.Model):
 
     name = models.CharField(max_length=126, primary_key=True)
     head_sha1_commit = models.CharField(max_length=40)
+    # The evaluation the `BranchAttribute` rows of this branch reflect.
+    # It only ever moves to a completed evaluation that was created later, see `shared.snapshot`.
+    current_evaluation = models.ForeignKey(
+        "NixEvaluation", null=True, on_delete=models.SET_NULL, related_name="+"
+    )
 
     class Meta:
         constraints = [

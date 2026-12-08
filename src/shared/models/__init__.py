@@ -10,8 +10,10 @@ from .linkage import (
 )
 from .nix_evaluation import *
 from .package import *
+from .snapshot import BranchAttribute
 
 __all__ = [
+    "BranchAttribute",
     "CVEDerivationClusterProposal",
     "MaintainerOverlay",
     "PackageOverlay",
