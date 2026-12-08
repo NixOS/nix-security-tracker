@@ -19,9 +19,11 @@ from shared.models.nix_evaluation import (
     parse_drv_name,
 )
 from shared.models.package import PackageAttrpath
-from shared.models.snapshot import BranchAttribute
+from shared.models.snapshot import BranchAttribute, BranchAttributeChange
 from shared.package_clustering import cluster_packages
 from shared.snapshot import BranchSnapshot, Outcome, update_branch_snapshot
+
+Kind = BranchAttributeChange.Kind
 
 
 @pytest.fixture
@@ -46,6 +48,16 @@ def make_attr(
         )
 
     return wrapped
+
+
+def changes(evaluation: NixEvaluation) -> dict[str, tuple[str, list[str]]]:
+    """Kind and changed fields by attribute of what changed on `master` with `evaluation`"""
+    return {
+        change.attrpath: (change.kind, change.changed_fields)
+        for change in BranchAttributeChange.objects.filter(
+            branch="master", new_evaluation=evaluation
+        )
+    }
 
 
 def present() -> dict[str, str]:
@@ -77,6 +89,7 @@ def test_first_snapshot(
     result = update_branch_snapshot(evaluation, branch)
 
     assert result == BranchSnapshot("master", Outcome.INITIALISED, attributes=2)
+    assert not BranchAttributeChange.objects.exists()
     foo = BranchAttribute.objects.get(attrpath="foo")
     assert (foo.name, foo.pname, foo.version) == ("foo-1.2.3", "foo", "1.2.3")
     assert (foo.description, foo.homepage) == ("Foo", "https://foo.org")
@@ -106,7 +119,12 @@ def test_newer_evaluation_replaces_snapshot(
     make_attr(new, "added")
     result = update_branch_snapshot(new, branch)
 
-    assert result == BranchSnapshot("master", Outcome.ADVANCED, attributes=3)
+    assert result == BranchSnapshot(
+        "master",
+        Outcome.ADVANCED,
+        attributes=3,
+        changes={Kind.VERSION_CHANGED: 1, Kind.ADDED: 1},
+    )
     assert present() == {"updated": "2.0", "same": "1.0", "added": "1.0"}
     assert BranchAttribute.objects.get(attrpath="updated").homepage == "https://new.org"
     assert set(BranchAttribute.objects.values_list("evaluation", flat=True)) == {new.pk}
@@ -129,20 +147,79 @@ def test_removed_attribute_is_kept_and_can_reappear(
         make_attr(second, attribute)
     result = update_branch_snapshot(second, branch)
 
-    assert result == BranchSnapshot("master", Outcome.ADVANCED, attributes=2, removed=1)
+    assert result == BranchSnapshot(
+        "master",
+        Outcome.ADVANCED,
+        attributes=2,
+        removed=1,
+        changes={Kind.REMOVED: 1},
+    )
     assert present() == {"foo": "1.0", "bar": "1.0"}
     baz = BranchAttribute.objects.get(attrpath="baz")
     assert (baz.present, baz.version, baz.evaluation) == (False, "1.0", first)
+    assert changes(second) == {"baz": (Kind.REMOVED, [])}
+    removed = BranchAttributeChange.objects.get(new_evaluation=second)
+    assert (removed.old_version, removed.new_version) == ("1.0", None)
 
+    # It stays removed, which is no further change.
     third = make_evaluation()
     for attribute in ["foo", "bar"]:
         make_attr(third, attribute)
-    make_attr(third, "baz", version="2.0")
     update_branch_snapshot(third, branch)
+
+    assert changes(third) == {}
+
+    fourth = make_evaluation()
+    for attribute in ["foo", "bar"]:
+        make_attr(fourth, attribute)
+    make_attr(fourth, "baz", version="2.0")
+    update_branch_snapshot(fourth, branch)
 
     assert present() == {"foo": "1.0", "bar": "1.0", "baz": "2.0"}
     baz.refresh_from_db()
-    assert (baz.present, baz.evaluation) == (True, third)
+    assert (baz.present, baz.evaluation) == (True, fourth)
+    assert changes(fourth) == {"baz": (Kind.ADDED, [])}
+    added = BranchAttributeChange.objects.get(new_evaluation=fourth)
+    assert (added.old_version, added.new_version) == ("1.0", "2.0")
+
+
+def test_kinds_of_changes(
+    branch: NixpkgsBranch,
+    make_evaluation: Callable[..., NixEvaluation],
+    make_attr: Callable[..., NixDerivation],
+) -> None:
+    old = make_evaluation()
+    make_attr(old, "version", cpe_vendor="v")
+    make_attr(old, "meta", homepage="https://old.org", cpe_product="old")
+    make_attr(old, "moved", position="/tmp/tmpold/pkgs/moved/default.nix:3")
+    make_attr(old, "same", position="/tmp/tmpold/pkgs/same.nix:1", description="Old")
+    make_attr(old, "removed")
+    update_branch_snapshot(old, branch)
+
+    new = make_evaluation()
+    make_attr(new, "version", version="2.0", cpe_vendor="w")
+    make_attr(new, "meta", homepage="https://new.org", cpe_product="new")
+    make_attr(new, "moved", position="/tmp/tmpnew/pkgs/by-name/mo/moved/package.nix:3")
+    # Neither is another line in another working tree a change, nor another description.
+    make_attr(new, "same", position="/tmp/tmpnew/pkgs/same.nix:2", description="New")
+    make_attr(new, "added")
+    update_branch_snapshot(new, branch)
+
+    assert changes(new) == {
+        "version": (Kind.VERSION_CHANGED, ["cpe_vendor"]),
+        "meta": (Kind.META_CHANGED, ["homepage", "cpe_product"]),
+        "moved": (Kind.META_CHANGED, ["position"]),
+        "removed": (Kind.REMOVED, []),
+        "added": (Kind.ADDED, []),
+    }
+    version = BranchAttributeChange.objects.get(attrpath="version")
+    assert (version.old_version, version.new_version) == ("1.0", "2.0")
+    assert (version.old_evaluation, version.new_evaluation) == (old, new)
+    added = BranchAttributeChange.objects.get(attrpath="added")
+    assert (added.old_version, added.new_version) == (None, "1.0")
+    # The snapshot itself takes everything.
+    same = BranchAttribute.objects.get(attrpath="same")
+    assert (same.position, same.description) == ("pkgs/same.nix:2", "New")
 
 
 def test_systems_are_folded(
@@ -304,6 +381,7 @@ def test_same_evaluation_again_changes_nothing(
 
     assert result.outcome == Outcome.ALREADY_CURRENT
     assert list(BranchAttribute.objects.order_by("pk").values()) == rows
+    assert BranchAttributeChange.objects.count() == 2
 
 
 def test_evaluation_on_two_branches(
@@ -338,6 +416,9 @@ def test_evaluation_on_two_branches(
     for b in (branch, release):
         b.refresh_from_db()
         assert b.current_evaluation == on_both
+    assert list(
+        BranchAttributeChange.objects.values_list("branch", "attrpath", "kind")
+    ) == [("release-26.05", "foo", Kind.VERSION_CHANGED)]
 
 
 def test_only_the_given_branch_is_updated(
@@ -579,7 +660,7 @@ def test_backfill_branch_snapshots_command(
     call_command("backfill_branch_snapshots", stdout=out)
 
     assert out.getvalue().splitlines() == [
-        f"master: initialised at {latest}, 1 attributes, 0 removed",
+        f"master: initialised at {latest}, 1 attributes, no changes",
         "release-26.05: no completed evaluation",
     ]
     assert list(BranchAttribute.objects.values_list("branch", "version")) == [
