@@ -2,7 +2,7 @@ import logging
 
 import pytest
 
-from shared.fetchers import make_cpe, make_metric
+from shared.fetchers import make_affected_product, make_cpe, make_metric
 from shared.models.cve import Cpe, Metric
 
 
@@ -52,3 +52,9 @@ def test_make_cpe_discards_malformed(
 
     assert not Cpe.objects.filter(name="not-a-cpe").exists()
     assert "Discarding malformed CPE" in caplog.text
+
+
+def test_make_affected_product_keeps_missing_default_status(db: None) -> None:
+    assert make_affected_product({"product": "foo"}).default_status is None
+    stated = make_affected_product({"product": "foo", "defaultStatus": "unknown"})
+    assert stated.default_status == "unknown"
