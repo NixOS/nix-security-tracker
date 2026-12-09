@@ -42,7 +42,7 @@ class Worktree:
     def parse_from_porcelain(
         cls: type["Worktree"], porcelain: list[str]
     ) -> "Worktree | None":
-        path = porcelain[0].split(" ")[1]
+        path = porcelain[0].split(" ", 1)[1]
         if porcelain[1] == "bare":
             return None
 
