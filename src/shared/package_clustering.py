@@ -101,6 +101,10 @@ def _cluster_batch(
     After assignment, `homepage` and `description` are nulled on the clustered derivations since the deduplicated values now live on the package.
     """
     with transaction.atomic():
+        # Serialize clustering globally: row locks only protect the selected derivations,
+        # `xact=True` releases the lock when the transaction ends.
+        pglock.advisory("package-clustering", xact=True).acquire()
+
         batch_pks = list(
             derivations.filter(
                 package_link__isnull=True,
@@ -140,25 +144,6 @@ def _cluster_batch(
             )
             .order_by("derivation_path")
         )
-
-        # Serialize clustering on attrpath.
-        # Row locking only protects the selected derivations, not the links to new attrpaths.
-        # Without this advisory lock, concurrent workers can race on the same attrpath and assign derivations to inconsistent packages.
-        # Sorted so overlapping lock sequences cannot run in opposite orders and deadlock.
-        for attribute in sorted({drv.attribute for drv in drvs}):
-            # `xact=True` releases the lock when the surrounding transaction ends.
-            pglock.advisory(attribute, xact=True).acquire()
-
-        # (pname, homepage) is not unique, so also serialize creating packages by it.
-        # Otherwise concurrent workers with different attrpaths but the same key would each create a package.
-        # Taken after all attrpath locks, again sorted, so every worker acquires in the same order.
-        name_homepage_keys = {
-            (parse_drv_name(drv.name)[0], drv.metadata__homepage) for drv in drvs
-        }
-        for pname, homepage in sorted(
-            name_homepage_keys, key=lambda key: (key[0], key[1] or "")
-        ):
-            pglock.advisory(f"package:{pname}:{homepage}", xact=True).acquire()
 
         # NOTE(@fricklerhandwerk): Extracted query into procedure to instrument testing against race conditions.
         attrpath_to_pkg = package_from_attrs(drvs)
