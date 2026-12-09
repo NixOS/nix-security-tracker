@@ -948,8 +948,10 @@ class CVEDerivationClusterProposal(TimeStampMixin):
         )
 
         derivations = linked_derivations([self])[self.pk]
+        # Not `self.package_overlays.all()`, which could return stale prefetched overlays.
+        package_overlays = list(PackageOverlay.objects.filter(suggestion=self))
         packages = suggestion_packages(
-            self, list(self.affected_version_constraints()), derivations
+            list(self.affected_version_constraints()), derivations, package_overlays
         )
         maintainers = categorize_maintainers(
             packages,
@@ -961,7 +963,7 @@ class CVEDerivationClusterProposal(TimeStampMixin):
             for attribute, entry in packages.items()
         }
         self.cached.payload["unavailable_packages"] = unavailable_packages(
-            self, packages
+            package_overlays, packages
         )
         self.cached.payload["maintainers"] = {
             str(github_id): entry.model_dump(mode="json")

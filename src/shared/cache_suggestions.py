@@ -232,9 +232,9 @@ def linked_derivations(
 
 
 def suggestion_packages(
-    suggestion: CVEDerivationClusterProposal,
     version_constraints: list[Version],
     derivations: list[NixDerivation],
+    package_overlays: Iterable[PackageOverlay],
 ) -> dict[str, CachedSuggestion.StatusPackage]:
     """
     The suggestion's packages from its linked `derivations`, with their status.
@@ -242,25 +242,22 @@ def suggestion_packages(
     An added package that is in no tracked channel has no links, and is left out.
     """
     return categorize_packages(
-        channel_structure(version_constraints, derivations),
-        # Not `suggestion.package_overlays.all()`, which could return stale prefetched overlays.
-        PackageOverlay.objects.filter(suggestion=suggestion),
+        channel_structure(version_constraints, derivations), package_overlays
     )
 
 
 def unavailable_packages(
-    suggestion: CVEDerivationClusterProposal,
+    package_overlays: Iterable[PackageOverlay],
     packages: Mapping[str, CachedSuggestion.StatusPackage],
 ) -> list[str]:
     """
     The attributes of the suggestion's packages added by hand that are not among its `packages`, since they are in no tracked channel.
     """
     return sorted(
-        PackageOverlay.objects.filter(
-            suggestion=suggestion, type=PackageOverlay.Type.ADDITIONAL
-        )
-        .exclude(package_attribute__in=packages.keys())
-        .values_list("package_attribute", flat=True)
+        o.package_attribute
+        for o in package_overlays
+        if o.type == PackageOverlay.Type.ADDITIONAL
+        and o.package_attribute not in packages
     )
 
 
@@ -377,6 +374,18 @@ def cache_suggestions(suggestions: Sequence[CVEDerivationClusterProposal]) -> No
         )
         derivations = linked_derivations(suggestions)
 
+        package_overlays: dict[int, list[PackageOverlay]] = defaultdict(list)
+        for overlay in PackageOverlay.objects.filter(suggestion__in=suggestions):
+            package_overlays[overlay.suggestion_id].append(overlay)
+        maintainer_overlays: dict[int, list[MaintainerOverlay]] = defaultdict(list)
+        for overlay in MaintainerOverlay.objects.filter(
+            suggestion__in=suggestions
+        ).select_related("maintainer"):
+            maintainer_overlays[overlay.suggestion_id].append(overlay)
+        reference_url_overlays: dict[int, list[ReferenceUrlOverlay]] = defaultdict(list)
+        for overlay in ReferenceUrlOverlay.objects.filter(suggestion__in=suggestions):
+            reference_url_overlays[overlay.suggestion_id].append(overlay)
+
         cached = []
         for suggestion in suggestions:
             payload = build_cached_suggestion(
@@ -384,6 +393,9 @@ def cache_suggestions(suggestions: Sequence[CVEDerivationClusterProposal]) -> No
                 cve_ids[suggestion.cve_id],
                 containers[suggestion.cve_id],
                 derivations[suggestion.pk],
+                package_overlays[suggestion.pk],
+                maintainer_overlays[suggestion.pk],
+                reference_url_overlays[suggestion.pk],
                 lock,
             )
             if payload is not None:
@@ -421,6 +433,9 @@ def build_cached_suggestion(
     cve_id: str,
     containers: list[Container],
     derivations: list[NixDerivation],
+    package_overlays: list[PackageOverlay],
+    maintainer_overlays: list[MaintainerOverlay],
+    reference_url_overlays: list[ReferenceUrlOverlay],
     lock: SuggestionLock,
 ) -> CachedSuggestion | None:
     assert suggestion.pk in lock.pks
@@ -474,10 +489,7 @@ def build_cached_suggestion(
             cpe.name for cpe in affected_product.cpes.all()
         )
 
-    packages = suggestion_packages(suggestion, all_versions, derivations)
-    maintainer_overlays = list(
-        suggestion.maintainer_overlays.select_related("maintainer").all()
-    )
+    packages = suggestion_packages(all_versions, derivations, package_overlays)
 
     return CachedSuggestion(
         pk=suggestion.pk,
@@ -486,7 +498,7 @@ def build_cached_suggestion(
         description=description,
         affected_products=affected_products,
         packages=packages,
-        unavailable_packages=unavailable_packages(suggestion, packages),
+        unavailable_packages=unavailable_packages(package_overlays, packages),
         attribute_package_groups=grouped_attributes(derivations),
         metrics=[
             to_dict(m)
@@ -501,7 +513,7 @@ def build_cached_suggestion(
         ),
         url_references=categorize_url_references(
             {r.pk: r for c in containers for r in c.references.all()}.values(),
-            list(suggestion.reference_url_overlays.all()),
+            reference_url_overlays,
         ),
     )
 
