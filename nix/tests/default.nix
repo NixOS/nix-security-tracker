@@ -164,7 +164,7 @@ pkgs.testers.runNixOSTest {
             In this environment it can't discover what's needed on its own.
             It's easiest to list the modules under test explicitly, which are found through `$PYTHONPATH`.
           */
-        }server.succeed("test-manage test -- --pyargs shared -v | tee /dev/ttyS0")
+        }server.succeed("test-manage test -- --pyargs shared -v --reuse-db | tee /dev/ttyS0")
         ${
           ""
           /*
@@ -172,8 +172,8 @@ pkgs.testers.runNixOSTest {
             Importing fixtures from one module in another doesn't work in one invocation of `pytest`.
             This is because `conftest.py` files are discovered from the provided module names and registered globally.
           */
-        }server.succeed("test-manage test -- --pyargs api -v | tee /dev/ttyS0")
-        server.succeed("test-manage test -- --pyargs webview -v | tee /dev/ttyS0")
+        }server.succeed("test-manage test -- --pyargs api -v --reuse-db | tee /dev/ttyS0")
+        server.succeed("test-manage test -- --pyargs webview -v --reuse-db | tee /dev/ttyS0")
 
       with subtest("Check that Prometheus exporters are running"):
         server.wait_for_unit("prometheus-node-exporter.service")

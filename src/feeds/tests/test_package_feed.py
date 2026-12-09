@@ -35,6 +35,24 @@ def test_feed_known_package_succeeds(
     assert "application/atom+xml" in response["Content-Type"]
 
 
+def test_feed_links_follow_forwarded_scheme(
+    client: Client,
+    cached_suggestion: CVEDerivationClusterProposal,
+    drv: NixDerivation,
+) -> None:
+    response = client.get(
+        reverse("feeds:package_feed", kwargs={"package_name": drv.attribute}),
+        headers={"X-Forwarded-Proto": "https"},
+    )
+    feed = ElementTree.fromstring(response.content)
+    hrefs = [
+        link.attrib["href"]
+        for link in feed.iterfind(".//{http://www.w3.org/2005/Atom}link")
+    ]
+    assert hrefs
+    assert all(href.startswith("https://") for href in hrefs)
+
+
 def test_feed_contains_creation_event(
     client: Client,
     cached_suggestion: CVEDerivationClusterProposal,

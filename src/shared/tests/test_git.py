@@ -5,11 +5,12 @@ Tests locking and retry handling when fetching a Git repository.
 import asyncio
 import time
 from collections.abc import Sequence
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from shared.git import GitRepo, RepositoryError
+from shared.git import GitRepo, RepositoryError, Worktree
 
 
 def _proc(command: str, rc: int, stderr: bytes = b"") -> MagicMock:
@@ -170,3 +171,16 @@ def test_unrelated_shallow_error_does_not_retry(rc: int) -> None:
     )
     assert isinstance(result, RepositoryError)
     sleep_mock.assert_not_awaited()
+
+
+def test_worktree_path_with_spaces() -> None:
+    worktree = Worktree.parse_from_porcelain(
+        [
+            "worktree /tmp/worktree with spaces",
+            "HEAD 0a8a188e0a719a846a3162f8cd45def03379aed4",
+            "detached",
+        ]
+    )
+
+    assert worktree is not None
+    assert worktree.path == Path("/tmp/worktree with spaces")

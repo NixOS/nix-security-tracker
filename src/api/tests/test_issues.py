@@ -50,6 +50,70 @@ def test_list_issues_paginated_shape(
     assert result["suggestions"] == [s.pk for s in issue.suggestions.all()]
 
 
+@pytest.mark.parametrize(
+    "params, expected_size",
+    [
+        ({}, 10),
+        ({"page_size": "25"}, 25),
+        ({"page_size": "101"}, 100),
+        ({"page_size": "0"}, 10),
+        ({"page_size": "-1"}, 10),
+        ({"page_size": "2.5"}, 10),
+        ({"page_size": "abc"}, 10),
+    ],
+)
+def test_list_issues_page_size(
+    db: None, params: dict[str, str], expected_size: int
+) -> None:
+    """
+    `?page_size=` sets the number of issues per page up to the limit.
+    An invalid value keeps the default.
+    """
+    NixpkgsIssue.objects.bulk_create(
+        [
+            NixpkgsIssue(code=f"NIXPKGS-2026-{i:04d}")
+            for i in range(1, expected_size + 2)
+        ]
+    )
+
+    response = APIClient().get(list_url(), params)
+
+    assert response.status_code == 200
+    assert response.data["count"] == expected_size + 1
+    assert len(response.data["results"]) == expected_size
+
+
+def test_list_issues_page_links_with_expanded_suggestions(
+    make_container: Callable[..., Container],
+    make_issue: Callable[..., NixpkgsIssue],
+) -> None:
+    """
+    Links to the next and previous page keep the page size and the expansion.
+    """
+    client = APIClient()
+    older = make_issue(container=make_container(cve_id="CVE-2026-1111"))
+    newer = make_issue(container=make_container(cve_id="CVE-2026-2222"))
+
+    now = timezone.now()
+    NixpkgsIssue.objects.filter(pk=older.pk).update(created_at=now - timedelta(days=2))
+    NixpkgsIssue.objects.filter(pk=newer.pk).update(created_at=now - timedelta(days=1))
+
+    first = client.get(list_url(), {"page_size": 1, "expand": "suggestions"})
+    assert first.status_code == 200
+    assert first.data["count"] == 2
+    assert first.data["previous"] is None
+    [issue] = first.data["results"]
+    assert issue["suggestions"][0]["id"] == newer.suggestions.get().pk
+
+    second = client.get(first.data["next"])
+    assert second.status_code == 200
+    assert second.data["count"] == 2
+    assert second.data["next"] is None
+    [issue] = second.data["results"]
+    assert issue["suggestions"][0]["id"] == older.suggestions.get().pk
+    assert client.get(second.data["previous"]).data == first.data
+
+
 def test_list_issues_expand_suggestions(
     make_issue: Callable[..., NixpkgsIssue],
 ) -> None:
@@ -83,6 +147,28 @@ def test_list_issues_orders_by_most_recently_created_first(
     assert response.status_code == 200
     codes = [item["code"] for item in response.data["results"]]
     assert codes == [newer.code, older.code]
+
+
+def test_list_issues_pages_issues_created_at_the_same_time(db: None) -> None:
+    """
+    Paging through issues with the same creation time lists each one exactly once.
+    """
+    now = timezone.now()
+    issues = NixpkgsIssue.objects.bulk_create(
+        [NixpkgsIssue(code=f"NIXPKGS-2026-{i:04d}") for i in range(1, 8)]
+    )
+    NixpkgsIssue.objects.update(created_at=now)
+
+    client = APIClient()
+    codes = [
+        item["code"]
+        for page in range(1, 4)
+        for item in client.get(list_url(), {"page_size": 3, "page": page}).data[
+            "results"
+        ]
+    ]
+
+    assert codes == [issue.code for issue in reversed(issues)]
 
 
 @pytest.mark.parametrize(

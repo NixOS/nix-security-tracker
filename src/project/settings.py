@@ -256,6 +256,8 @@ class Settings(BaseSettings):
         API_THROTTLE_SECURITY_TEAM: str = "3000/min"
         API_BULK_THROTTLE_AUTHENTICATED: str = "5/min"
         API_BULK_THROTTLE_SECURITY_TEAM: str = "30/min"
+        API_SEARCH_THROTTLE_ANONYMOUS: str = "20/min"
+        API_SEARCH_THROTTLE_AUTHENTICATED: str = "200/min"
         API_BULK_MAX_AFFECTED: int = Field(
             description="""
             Maximum number of suggestions a single bulk operation may affect.
@@ -645,6 +647,8 @@ if VITE_DEV_SERVER_PORT is None:  # noqa: F821 # pyright: ignore [reportUndefine
 # https://docs.djangoproject.com/en/5.2/ref/settings/#default-auto-field
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+
+SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 
 # This will be synced with GH_COMMITTERS_TEAM in GH_ORGANIZATION.
 DB_COMMITTERS_TEAM = "committers"

@@ -333,6 +333,69 @@ def test_suggestion_list_shows_collapsed_card_after_mutation_stops_matching_filt
     ).to_have_count(0)
 
 
+def test_suggestion_list_reload_link_after_mutation_stops_matching_filter(
+    live_server: LiveServer,
+    as_committer: Page,
+    make_container: Callable[..., Container],
+    make_cached_suggestion: Callable[..., CVEDerivationClusterProposal],
+) -> None:
+    """
+    Once a suggestion stops matching the filters, a link reloads the current page,
+    which drops that suggestion and pulls in the first one of the next page.
+    """
+    suggestions = make_suggestions(11, make_container, make_cached_suggestion)
+    newest = suggestions[-1]
+    oldest = suggestions[0]
+
+    as_committer.goto(
+        live_server.url + SUGGESTION_LIST + "?" + urlencode({"status": "pending"})
+    )
+    expect(as_committer.get_by_test_id(f"suggestion-{newest.pk}")).to_be_visible()
+    expect(as_committer.get_by_test_id(f"suggestion-{oldest.pk}")).to_have_count(0)
+    reload = as_committer.get_by_role("button", name="Reload this page")
+    expect(reload).to_have_count(0)
+
+    as_committer.get_by_test_id(f"suggestion-{newest.pk}-status-actions").get_by_role(
+        "button", name="Accept"
+    ).click()
+    expect(
+        as_committer.get_by_test_id(f"suggestion-{newest.pk}-collapsed")
+    ).to_be_visible()
+
+    reload.click()
+    expect(as_committer.get_by_test_id(f"suggestion-{oldest.pk}")).to_be_visible()
+    expect(as_committer.get_by_test_id(f"suggestion-{newest.pk}")).to_have_count(0)
+    expect(reload).to_have_count(0)
+
+
+def test_suggestion_list_no_reload_link_on_last_page(
+    live_server: LiveServer,
+    as_committer: Page,
+    make_container: Callable[..., Container],
+    make_cached_suggestion: Callable[..., CVEDerivationClusterProposal],
+) -> None:
+    """
+    On the last page, there is no next page to pull suggestions from,
+    so no link offers to reload it when a suggestion stops matching the filters.
+    """
+    suggestions = make_suggestions(11, make_container, make_cached_suggestion)
+    oldest = suggestions[0]
+
+    as_committer.goto(
+        live_server.url
+        + SUGGESTION_LIST
+        + "?"
+        + urlencode({"status": "pending", "page": 2})
+    )
+    as_committer.get_by_test_id(f"suggestion-{oldest.pk}-status-actions").get_by_role(
+        "button", name="Accept"
+    ).click()
+    expect(
+        as_committer.get_by_test_id(f"suggestion-{oldest.pk}-collapsed")
+    ).to_be_visible()
+    expect(as_committer.get_by_role("button", name="Reload this page")).to_have_count(0)
+
+
 @pytest.fixture
 def make_suggestion_created_on(
     make_container: Callable[..., Container],

@@ -26,7 +26,9 @@ from shared.models import (
 
 
 class IssuePagination(PageNumberPagination):
-    page_size = 10  # TODO(@florentc): Allow the user to change it within limits
+    page_size = 10
+    page_size_query_param = "page_size"
+    max_page_size = 100
 
 
 class IssueFilterSet(filters.FilterSet):
@@ -64,7 +66,8 @@ class IssueViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericViewSet):
                 "github_items__events",
                 "github_items__closed_by__pull_request__events",
             )
-            .order_by("-created_at")
+            # Newest issues first; the primary key breaks ties so pages are stable.
+            .order_by("-created_at", "-pk")
             .distinct()
         )
 

@@ -474,6 +474,10 @@ class CVEDerivationClusterProposal(TimeStampMixin):
             "no_matches",
             _("no matching packages found"),
         )
+        FIXED_IN_NIXPKGS = (
+            "fixed_in_nixpkgs",
+            _("fixed in Nixpkgs"),
+        )
 
     @classproperty
     def CURRENT_ALGORITHM_VERSION(cls) -> int:  # noqa: N802
@@ -1313,6 +1317,7 @@ class CVEDerivationClusterProposal(TimeStampMixin):
                 self.RejectionReason.NOT_IN_NIXPKGS,
                 self.RejectionReason.HARDWARE_ONLY_CPE,
                 self.RejectionReason.KNOWN_VULNERABILITY,
+                self.RejectionReason.FIXED_IN_NIXPKGS,
             ):
                 pass
             else:

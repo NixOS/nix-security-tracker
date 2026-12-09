@@ -224,11 +224,17 @@ class NixChannel(TimeStampMixin):
 
 class NixEvaluationQuerySet(models.QuerySet):
     def latest_per_branch(self) -> "NixEvaluationQuerySet":
+        """
+        The most recently created evaluation of each branch.
+
+        Evaluations are created in the order their branch advances.
+        They don't necessarily finish in that order, so `updated_at` says nothing about which one is newer.
+        """
         return self.annotate(
             row_num=Window(
                 expression=RowNumber(),
                 partition_by=[F("on_branches__name")],
-                order_by=F("updated_at").desc(),
+                order_by=[F("created_at").desc(), F("pk").desc()],
             ),
         ).filter(row_num=1)
 
