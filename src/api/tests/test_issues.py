@@ -1,15 +1,14 @@
 from collections.abc import Callable
-from datetime import timedelta
+from contextlib import AbstractContextManager
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
-from freezegun import freeze_time
 from rest_framework.reverse import reverse
 from rest_framework.test import APIClient
 
-from shared.cache_suggestions import cache_suggestion
 from shared.models.cve import Container
 from shared.models.issue import EventType, GitHubItem, NixpkgsIssue
 from shared.models.linkage import CVEDerivationClusterProposal
@@ -226,18 +225,19 @@ def test_list_issues_filter_by_change(
     since: str,
     make_container: Callable[..., Container],
     make_issue: Callable[..., NixpkgsIssue],
+    recorded_at: Callable[[datetime], AbstractContextManager[None]],
 ) -> None:
     """
     Equivalent timestamps include the boundary and exclude changes one microsecond earlier.
     """
     client = APIClient()
-    with freeze_time("2026-03-03"):
+    with recorded_at(datetime(2026, 3, 3, tzinfo=UTC)):
         edited = make_issue(container=make_container(cve_id="CVE-2026-1111"))
         earlier = make_issue(container=make_container(cve_id="CVE-2026-2222"))
-    with freeze_time("2026-03-10T12:34:56.123455Z"):
+    with recorded_at(datetime(2026, 3, 10, 12, 34, 56, 123455, tzinfo=UTC)):
         earlier.title = "Earlier edit"
         earlier.save()
-    with freeze_time("2026-03-10T12:34:56.123456Z"):
+    with recorded_at(datetime(2026, 3, 10, 12, 34, 56, 123456, tzinfo=UTC)):
         edited.title = "Edited title"
         edited.save()
 
@@ -251,33 +251,36 @@ def test_list_issues_filter_by_change(
     assert response.data["count"] == 2
 
 
-def test_list_issues_refreshed_suggestion(
+def test_list_issues_edited_published_suggestion(
     make_container: Callable[..., Container],
     make_issue: Callable[..., NixpkgsIssue],
+    committer_client: APIClient,
+    recorded_at: Callable[[datetime], AbstractContextManager[None]],
 ) -> None:
     """
-    A refreshed suggestion lists its issue even when the issue itself was not edited.
+    Editing the packages of a published suggestion lists its issue, though the issue itself was not edited.
     """
-    with freeze_time("2026-03-03"):
-        container = make_container(cve_id="CVE-2026-1111")
-        issue = make_issue(container=container)
+    with recorded_at(datetime(2026, 3, 3, tzinfo=UTC)):
+        issue = make_issue(container=make_container(cve_id="CVE-2026-1111"))
         make_issue(container=make_container(cve_id="CVE-2026-2222"))
     original_updated_at = issue.updated_at
-    with freeze_time("2026-03-10"):
-        container.title = "Updated title"
-        container.save()
-        cache_suggestion(issue.suggestions.get())
+    with recorded_at(datetime(2026, 3, 10, tzinfo=UTC)):
+        response = committer_client.patch(
+            reverse(
+                "cvederivationclusterproposal-packages",
+                kwargs={"pk": issue.suggestions.get().pk},
+            ),
+            {"package_attributes": ["foo"], "ignored": True},
+            format="json",
+        )
+    assert response.status_code == 204
 
     response = APIClient().get(
         list_url(),
-        {
-            "changed_since": "2026-03-10T00:00:00Z",
-            "expand": "suggestions",
-        },
+        {"changed_since": "2026-03-10T00:00:00Z"},
     )
     assert response.status_code == 200
     assert [item["code"] for item in response.data["results"]] == [issue.code]
-    assert response.data["results"][0]["suggestions"][0]["title"] == "Updated title"
     issue.refresh_from_db()
     assert issue.updated_at == original_updated_at
 

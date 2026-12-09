@@ -128,17 +128,39 @@ class NixpkgsIssueQuerySet(models.QuerySet):
 
     def changed_since(self, since: datetime) -> "NixpkgsIssueQuerySet":
         """
-        Issues edited, with suggestions refreshed, or with GitHub events recorded at or after the given instant.
-        Comments on suggestions, closing pull requests linked or unlinked without a new GitHub event, deletions and activity log changes alone are not taken into account.
+        Issues edited, with activity log entries of their suggestions, or with GitHub events recorded at or after the given instant.
         """
+        # Imported here, since at the top they would be re-exported through the models package, where the type checker cannot resolve them.
+        from shared.models import (
+            CVEDerivationClusterProposalStatusEvent,  # type: ignore
+            MaintainerOverlayEvent,  # type: ignore
+            PackageOverlayEvent,  # type: ignore
+            ReferenceUrlOverlayEvent,  # type: ignore
+        )
+
+        # Overlay events are found through the suggestion they recorded, since the overlay itself may be gone.
+        overlay_events = models.Q()
+        for overlay_event in (
+            PackageOverlayEvent,
+            MaintainerOverlayEvent,
+            ReferenceUrlOverlayEvent,
+        ):
+            overlay_events |= models.Exists(
+                overlay_event.objects.filter(
+                    suggestion__nixpkgs_issue=models.OuterRef("pk"),
+                    pgh_created_at__gte=since,
+                )
+            )
+
         return self.filter(
             models.Q(updated_at__gte=since)
             | models.Exists(
-                CVEDerivationClusterProposal.objects.filter(
-                    nixpkgs_issue=models.OuterRef("pk"),
-                    cached__updated_at__gte=since,
+                CVEDerivationClusterProposalStatusEvent.objects.filter(
+                    pgh_obj__nixpkgs_issue=models.OuterRef("pk"),
+                    pgh_created_at__gte=since,
                 )
             )
+            | overlay_events
             | models.Exists(
                 GitHubEvent.objects.filter(
                     item__nixpkgs_issues=models.OuterRef("pk"),

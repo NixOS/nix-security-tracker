@@ -65,7 +65,7 @@ class IssueFilterSet(filters.FilterSet):
     )
     changed_since = AwareDateTimeFilter(
         method="filter_changed_since",
-        label="Filter by a change to the issue, its suggestions or its GitHub issue and pull requests at or after a time (ISO 8601 with a time zone)",
+        label="Filter by a change to the issue, the activity log of its suggestions or its GitHub issue and pull requests at or after a time (ISO 8601 with a time zone)",
     )
 
     class Meta:
@@ -135,11 +135,9 @@ class IssueViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericViewSet):
         operation_id="listIssues",
         description=(
             "List all Nixpkgs security issues, sorted by most recently created first. "
-            "With changed_since, list only the issues that were edited, had a suggestion refreshed or got a newly recorded GitHub event at or after the given time. "
+            "With changed_since, list only the issues that were edited, got a new activity log entry on one of their suggestions or got a newly recorded GitHub event at or after the given time. "
             "The time is an ISO 8601 timestamp with a time zone, for example 2026-12-04T07:30:00Z. "
-            "Comments on suggestions, closing pull requests linked or unlinked without a new GitHub event, deletions and activity log changes alone are not reported. "
             "The modification time of a listed issue can be older than the given time. "
-            "After a cache format change every issue is listed once, so expect occasional results as large as the whole list and read them in a way that causes no trouble for your client or for this server. "
         ),
         parameters=[EXPAND_PARAMETER, ACTIVITY_LOG_PARAMETER],
         responses={200: IssueSerializer(many=True)},
