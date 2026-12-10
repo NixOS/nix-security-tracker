@@ -15,7 +15,7 @@ import pghistory
 import pgpubsub
 from django.conf import settings
 from django.contrib.postgres.search import TrigramWordSimilarity
-from django.db import models, transaction
+from django.db import transaction
 from django.db.models import (
     Case,
     IntegerField,
@@ -78,8 +78,19 @@ def resolve_linkage_candidates(
     """
     prefetch_related_objects(containers, "cve", "tags", "affected__cpes")
     outcomes, remaining = prefilter_containers(containers)
-    for container, match_keys in remaining.items():
-        outcomes[container] = build_suggestion(container, match_keys)
+    candidates_by_container = {
+        container: produce_linkage_candidates(match_keys)
+        for container, match_keys in remaining.items()
+    }
+    derivations = NixDerivation.objects.select_related("metadata").in_bulk(
+        {
+            pk
+            for candidates in candidates_by_container.values()
+            for pk in candidates.provenance
+        }
+    )
+    for container, candidates in candidates_by_container.items():
+        outcomes[container] = build_suggestion(container, candidates, derivations)
     return outcomes
 
 
@@ -135,10 +146,9 @@ def get_match_keys_or_reject(container: Container) -> LinkageOutcome | set[Match
 
 def build_suggestion(
     container: Container,
-    match_keys: set[MatchKey],
+    candidates: Candidates,
+    derivations: dict[int, NixDerivation],
 ) -> LinkageOutcome:
-    candidates = produce_linkage_candidates(match_keys)
-
     if not candidates.count:
         logger.info("No derivations matching '%s'.", container.cve)
         return LinkageOutcome(
@@ -161,19 +171,12 @@ def build_suggestion(
             ),
         )
 
-    provenance = {
-        drv: ProvenanceFlags(
-            getattr(drv, "package_match", 0)
-            | getattr(drv, "product_match", 0)
-            | getattr(drv, "cpe_match", 0)
-        )
-        for drv in candidates.derivations
-    }
-    with_known_vuln = {
-        drv: flags
-        for drv, flags in provenance.items()
-        if container.cve.cve_id in drv.metadata.known_vulnerabilities
-    }
+    provenance = {derivations[pk]: flags for pk, flags in candidates.provenance.items()}
+    with_known_vuln = {}
+    for drv, flags in provenance.items():
+        assert drv.metadata is not None
+        if container.cve.cve_id in drv.metadata.known_vulnerabilities:
+            with_known_vuln[drv] = flags
 
     if with_known_vuln:
         return LinkageOutcome(
@@ -321,7 +324,7 @@ def collect_match_keys(affected_products: list[AffectedProduct]) -> set[MatchKey
 
 @dataclass
 class Candidates:
-    derivations: models.QuerySet
+    provenance: dict[int, ProvenanceFlags]
     count: int
 
 
@@ -346,7 +349,7 @@ def produce_linkage_candidates(
     name_q = package_q | product_q
     # This does not seem to happen in practice though
     if not (name_q or cpe_q):
-        return Candidates(derivations=NixDerivation.objects.none(), count=0)
+        return Candidates(provenance={}, count=0)
 
     candidates = NixDerivation.objects.none().union(
         *(
@@ -405,9 +408,14 @@ def produce_linkage_candidates(
     # TODO: teach it about newcomers kernels such as Redox.
 
     return Candidates(
-        derivations=matches.select_related("metadata", "package_link").annotate(
-            **annotations
-        ),
+        provenance={
+            drv.pk: ProvenanceFlags(
+                getattr(drv, "package_match", 0)
+                | getattr(drv, "product_match", 0)
+                | getattr(drv, "cpe_match", 0)
+            )
+            for drv in matches.only("pk").annotate(**annotations)
+        },
         count=count,
     )
 
