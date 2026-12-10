@@ -130,7 +130,6 @@ def test_preserves_proposal_with_maintainer_overlay(
         PackageOverlay.objects.create(
             type=PackageOverlay.Type.IGNORED,
             package_attribute="foo",
-            package=PackageAttrpath.objects.get(attrpath="foo").package,
             suggestion=suggestion,
         )
     elif type == "reference":

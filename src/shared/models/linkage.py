@@ -24,7 +24,7 @@ from shared.models.nix_evaluation import (
     NixMaintainer,
     TimeStampMixin,
 )
-from shared.models.package import Package, PackageAttrpath
+from shared.models.package import Package
 from shared.package_clustering import cluster_packages
 
 
@@ -716,11 +716,6 @@ class CVEDerivationClusterProposal(TimeStampMixin):
         with transaction.atomic():
             self._lock()
             self.check_ignore_packages(package_attributes)
-            package_ids = dict(
-                PackageAttrpath.objects.filter(
-                    attrpath__in=package_attributes
-                ).values_list("attrpath", "package_id")
-            )
             # A package that was added manually and then found by the matcher on rematch is both.
             # Ignoring it replaces the addition.
             added = self.package_overlays.filter(
@@ -735,10 +730,7 @@ class CVEDerivationClusterProposal(TimeStampMixin):
             for package_attribute in package_attributes:
                 self.package_overlays.get_or_create(
                     package_attribute=package_attribute,
-                    defaults={
-                        "type": PackageOverlay.Type.IGNORED,
-                        "package_id": package_ids[package_attribute],
-                    },
+                    defaults={"type": PackageOverlay.Type.IGNORED},
                 )
             if replaced:
                 # Unlinking may have dropped derivations the matcher did not find.
@@ -844,12 +836,6 @@ class CVEDerivationClusterProposal(TimeStampMixin):
                         + ", ".join(unlinked)
                     }
                 )
-            # Linking clustered the derivations, which recorded their attribute paths.
-            package_ids = dict(
-                PackageAttrpath.objects.filter(
-                    attrpath__in=package_attributes
-                ).values_list("attrpath", "package_id")
-            )
             # An ignored package the matcher no longer finds can't be restored, only added again.
             ignored = {
                 overlay.package_attribute: overlay
@@ -862,13 +848,11 @@ class CVEDerivationClusterProposal(TimeStampMixin):
             for package_attribute in dict.fromkeys(package_attributes):
                 if overlay := ignored.get(package_attribute):
                     overlay.type = PackageOverlay.Type.ADDITIONAL
-                    overlay.package_id = package_ids[package_attribute]
-                    overlay.save(update_fields=["type", "package"])
+                    overlay.save(update_fields=["type"])
                 else:
                     self.package_overlays.create(
                         package_attribute=package_attribute,
                         type=PackageOverlay.Type.ADDITIONAL,
-                        package_id=package_ids[package_attribute],
                     )
             self._rebuild_package_cache()
 
@@ -1392,15 +1376,6 @@ class MaintainerOverlay(Overlay):
     pghistory.ManualEvent("package.ignore"),
     pghistory.ManualEvent("package.add"),
     pghistory.ManualEvent("package.delete"),
-    attrs={
-        "package": models.ForeignKey(
-            Package,
-            on_delete=models.RESTRICT,
-            # Like pghistory's own copies of tracked references, keep history out of the package's reverse relations.
-            related_name="+",
-            related_query_name="+",
-        )
-    },
 )
 class PackageOverlay(Overlay):
     """
@@ -1409,11 +1384,6 @@ class PackageOverlay(Overlay):
 
     package_attribute = models.CharField(max_length=255)
 
-    package = models.ForeignKey(
-        Package,
-        on_delete=models.RESTRICT,
-        related_name="overlays",
-    )
     suggestion = models.ForeignKey(
         CVEDerivationClusterProposal,
         related_name="package_overlays",
