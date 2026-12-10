@@ -8,6 +8,7 @@
 # ============================================================================
 
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 import pghistory
@@ -60,11 +61,17 @@ class LinkageOutcome:
     provenance: dict[NixDerivation, ProvenanceFlags] = field(default_factory=dict)
 
 
-def resolve_linkage_candidates(container: Container) -> LinkageOutcome:
+def resolve_linkage_candidates(
+    containers: Sequence[Container],
+) -> dict[Container, LinkageOutcome]:
     """
-    Evaluate a container and return what derivation links it should have.
+    Evaluate containers and return what derivation links each should have.
     Used by both initial link creation and suggestion refresh.
     """
+    return {container: resolve_container_linkage(container) for container in containers}
+
+
+def resolve_container_linkage(container: Container) -> LinkageOutcome:
     if container.tags.filter(value="exclusively-hosted-service").exists():
         logger.info(
             "Container for '%s' is exclusively-hosted-service, rejecting without match.",
@@ -377,7 +384,7 @@ def build_new_links(container: Container) -> bool:
         logger.info("Suggestion already exists for '%s', skipping", container.cve)
         return False
 
-    outcome = resolve_linkage_candidates(container)
+    outcome = resolve_linkage_candidates([container])[container]
 
     with transaction.atomic():
         proposal = CVEDerivationClusterProposal.objects.create(
@@ -420,7 +427,7 @@ def refresh_suggestion_derivation_links(
     if container is None:
         return
 
-    outcome = resolve_linkage_candidates(container)
+    outcome = resolve_linkage_candidates([container])[container]
 
     update_fields = ["algorithm_version"]
     suggestion.algorithm_version = (
