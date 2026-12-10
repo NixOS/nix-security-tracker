@@ -21,10 +21,11 @@ from django.db.models import (
     Q,
     Value,
     When,
+    prefetch_related_objects,
 )
 
 from shared.channels import NewContainer
-from shared.models.cve import Container
+from shared.models.cve import AffectedProduct, Container
 from shared.models.linkage import (
     CVEDerivationClusterProposal,
     DerivationClusterProposalLink,
@@ -68,11 +69,12 @@ def resolve_linkage_candidates(
     Evaluate containers and return what derivation links each should have.
     Used by both initial link creation and suggestion refresh.
     """
+    prefetch_related_objects(containers, "cve", "tags", "affected__cpes")
     return {container: resolve_container_linkage(container) for container in containers}
 
 
 def resolve_container_linkage(container: Container) -> LinkageOutcome:
-    if container.tags.filter(value="exclusively-hosted-service").exists():
+    if any(tag.value == "exclusively-hosted-service" for tag in container.tags.all()):
         logger.info(
             "Container for '%s' is exclusively-hosted-service, rejecting without match.",
             container.cve,
@@ -83,17 +85,17 @@ def resolve_container_linkage(container: Container) -> LinkageOutcome:
             ),
         )
 
-    affected_products = container.affected.prefetch_related("cpes")
-    excluded = [
-        affected.pk
+    affected_products = container.affected.all()
+    filtered_affected = [
+        affected
         for affected in affected_products
-        if (cpes := affected.cpes.all())
-        and all(cpe.parsed.is_hardware() for cpe in cpes)
+        if not (
+            (cpes := affected.cpes.all())
+            and all(cpe.parsed.is_hardware() for cpe in cpes)
+        )
     ]
 
-    filtered_affected = container.affected.exclude(pk__in=excluded)
-
-    if container.affected.exists() and not filtered_affected.exists():
+    if affected_products and not filtered_affected:
         logger.info(
             "Container for '%s' has only hardware CPEs, rejecting without match.",
             container.cve,
@@ -219,11 +221,11 @@ def build_links(
 
 
 def _cpe_vendor_product_pairs(
-    filtered_affected: models.QuerySet,
+    filtered_affected: list[AffectedProduct],
 ) -> set[tuple[str, str]]:
     """Collect (vendor, product) pairs from non-hardware CPE strings on affected products."""
     pairs: set[tuple[str, str]] = set()
-    for affected in filtered_affected.prefetch_related("cpes"):
+    for affected in filtered_affected:
         for cpe in affected.cpes.all():
             parsed = cpe.parsed
             if parsed.is_hardware():
@@ -255,19 +257,17 @@ class CPEpair:
 MatchKey = PackageName | Product | CPEpair
 
 
-def collect_match_keys(affected_products: models.QuerySet) -> set[MatchKey]:
+def collect_match_keys(affected_products: list[AffectedProduct]) -> set[MatchKey]:
     return (
         {
-            PackageName(name)
-            for name in affected_products.exclude(
-                package_name__isnull=True
-            ).values_list("package_name", flat=True)
+            PackageName(affected.package_name)
+            for affected in affected_products
+            if affected.package_name is not None
         }
         | {
-            Product(product)
-            for product in affected_products.exclude(product__isnull=True).values_list(
-                "product", flat=True
-            )
+            Product(affected.product)
+            for affected in affected_products
+            if affected.product is not None
         }
         | {
             CPEpair(vendor, product)
