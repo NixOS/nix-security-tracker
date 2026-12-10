@@ -10,21 +10,14 @@
 import logging
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
+from typing import ClassVar
 
 import pghistory
 import pgpubsub
 from django.conf import settings
 from django.contrib.postgres.search import TrigramWordSimilarity
 from django.db import transaction
-from django.db.models import (
-    Case,
-    IntegerField,
-    Min,
-    Q,
-    Value,
-    When,
-    prefetch_related_objects,
-)
+from django.db.models import Min, Q, Value, prefetch_related_objects
 
 from shared.channels import NewContainer
 from shared.models.cve import AffectedProduct, Container
@@ -78,16 +71,27 @@ def resolve_linkage_candidates(
     """
     prefetch_related_objects(containers, "cve", "tags", "affected__cpes")
     outcomes, remaining = prefilter_containers(containers)
-    candidates_by_container = {
-        container: produce_linkage_candidates(match_keys)
-        for container, match_keys in remaining.items()
-    }
+    matches = match_derivations(set().union(*remaining.values()))
+    candidates_by_container = {}
+    for container, match_keys in remaining.items():
+        match_count = len(set().union(*(matches[key] for key in match_keys)))
+        if match_count > settings.MAX_MATCHES:
+            logger.info(
+                "Container for '%s' exceeds MAX_MATCHES (%d > %d), keeping without match.",
+                container.cve,
+                match_count,
+                settings.MAX_MATCHES,
+            )
+            outcomes[container] = LinkageOutcome(
+                too_many_matches=TooManyMatches(
+                    count=match_count,
+                    limit=settings.MAX_MATCHES,
+                ),
+            )
+        else:
+            candidates_by_container[container] = assign_provenance(match_keys, matches)
     derivations = NixDerivation.objects.select_related("metadata").in_bulk(
-        {
-            pk
-            for candidates in candidates_by_container.values()
-            for pk in candidates.provenance
-        }
+        {pk for candidates in candidates_by_container.values() for pk in candidates}
     )
     for container, candidates in candidates_by_container.items():
         outcomes[container] = build_suggestion(container, candidates, derivations)
@@ -146,10 +150,10 @@ def get_match_keys_or_reject(container: Container) -> LinkageOutcome | set[Match
 
 def build_suggestion(
     container: Container,
-    candidates: Candidates,
+    candidates: dict[int, ProvenanceFlags],
     derivations: dict[int, NixDerivation],
 ) -> LinkageOutcome:
-    if not candidates.count:
+    if not candidates:
         logger.info("No derivations matching '%s'.", container.cve)
         return LinkageOutcome(
             rejection=Rejection(
@@ -157,21 +161,7 @@ def build_suggestion(
             ),
         )
 
-    if candidates.count > settings.MAX_MATCHES:
-        logger.info(
-            "Container for '%s' exceeds MAX_MATCHES (%d > %d), keeping without match.",
-            container.cve,
-            candidates.count,
-            settings.MAX_MATCHES,
-        )
-        return LinkageOutcome(
-            too_many_matches=TooManyMatches(
-                count=candidates.count,
-                limit=settings.MAX_MATCHES,
-            ),
-        )
-
-    provenance = {derivations[pk]: flags for pk, flags in candidates.provenance.items()}
+    provenance = {derivations[pk]: flags for pk, flags in candidates.items()}
     with_known_vuln = {}
     for drv, flags in provenance.items():
         assert drv.metadata is not None
@@ -286,16 +276,19 @@ def name_match(term: str, min_similarity: float) -> Q:
 
 @dataclass(frozen=True)
 class PackageName:
+    flag: ClassVar = ProvenanceFlags.PACKAGE_NAME_MATCH
     name: str
 
 
 @dataclass(frozen=True)
 class Product:
+    flag: ClassVar = ProvenanceFlags.PRODUCT_MATCH
     name: str
 
 
 @dataclass(frozen=True)
 class CPEpair:
+    flag: ClassVar = ProvenanceFlags.CPE_MATCH
     vendor: str
     product: str
 
@@ -322,84 +315,42 @@ def collect_match_keys(affected_products: list[AffectedProduct]) -> set[MatchKey
     )
 
 
-@dataclass
-class Candidates:
-    provenance: dict[int, ProvenanceFlags]
-    count: int
-
-
-def produce_linkage_candidates(
+def match_derivations(
     match_keys: set[MatchKey],
-) -> Candidates:
-    package_q = Q()
-    product_q = Q()
-    cpe_q = Q()
-    for key in match_keys:
-        match key:
-            case PackageName(name):
-                package_q |= name_match(name, min_similarity=0.58)
-            case Product(name):
-                product_q |= name_match(name, min_similarity=0.58)
-            case CPEpair(vendor, product):
-                cpe_q |= Q(
-                    metadata__cpe_vendor__iexact=vendor,
-                    metadata__cpe_product__iexact=product,
-                )
-
-    name_q = package_q | product_q
-    # This does not seem to happen in practice though
-    if not (name_q or cpe_q):
-        return Candidates(provenance={}, count=0)
-
-    candidates = NixDerivation.objects.none().union(
-        *(
-            NixDerivation.objects.exclude(
-                # Test derivations are a Nixpkgs implementation detail and never represent software to be distributed.
-                attribute__startswith="tests.",
-            )
-            .filter(
-                q,
-                metadata__isnull=False,
-                parent_evaluation__in=NixEvaluation.objects.latest_completed_per_branch(),
-            )
-            .values("pk")
-            for q in (name_q, cpe_q)
-            if q
-        )
+) -> dict[MatchKey, set[int]]:
+    candidates = NixDerivation.objects.exclude(
+        # Test derivations are a Nixpkgs implementation detail and never represent software to be distributed.
+        attribute__startswith="tests.",
+    ).filter(
+        metadata__isnull=False,
+        parent_evaluation__in=NixEvaluation.objects.latest_completed_per_branch(),
     )
-
-    annotations = {}
-    if package_q:
-        annotations["package_match"] = Case(
-            When(package_q, then=Value(ProvenanceFlags.PACKAGE_NAME_MATCH)),
-            default=Value(0),
-            output_field=IntegerField(),
-        )
-    if product_q:
-        annotations["product_match"] = Case(
-            When(product_q, then=Value(ProvenanceFlags.PRODUCT_MATCH)),
-            default=Value(0),
-            output_field=IntegerField(),
-        )
-    if cpe_q:
-        annotations["cpe_match"] = Case(
-            When(cpe_q, then=Value(ProvenanceFlags.CPE_MATCH)),
-            default=Value(0),
-            output_field=IntegerField(),
-        )
 
     # Methodology:
     # We start with a large list and we remove things as we sort out that list.
     # Our initialization must be as large as possible.
     # TODO: record what is used to expand the candidate list.
-    # TODO: improve accuracy by using bigrams similarity with a `| Q(...)` query.
-    ids = list(candidates.values_list("pk", flat=True)[: settings.MAX_MATCHES + 1])
-    if len(ids) <= settings.MAX_MATCHES:
-        count = len(ids)
-        matches = NixDerivation.objects.filter(pk__in=ids)
-    else:
-        count = candidates.count()
-        matches = NixDerivation.objects.none()
+    # TODO: improve accuracy by using bigrams similarity.
+    by_name = {
+        name: set(
+            candidates.filter(name_match(name, min_similarity=0.58)).values_list(
+                "pk", flat=True
+            )
+        )
+        for name in {
+            key.name for key in match_keys if isinstance(key, PackageName | Product)
+        }
+    }
+    by_cpe = {
+        (key.vendor, key.product): set(
+            candidates.filter(
+                metadata__cpe_vendor__iexact=key.vendor,
+                metadata__cpe_product__iexact=key.product,
+            ).values_list("pk", flat=True)
+        )
+        for key in match_keys
+        if isinstance(key, CPEpair)
+    }
 
     # TODO: restrain further the list by checking all version constraints.
     # TODO: restrain further the list by checking hardware constraints or kernel constraints.
@@ -407,17 +358,25 @@ def produce_linkage_candidates(
     # macOS, Linux, Windows, *BSD.
     # TODO: teach it about newcomers kernels such as Redox.
 
-    return Candidates(
-        provenance={
-            drv.pk: ProvenanceFlags(
-                getattr(drv, "package_match", 0)
-                | getattr(drv, "product_match", 0)
-                | getattr(drv, "cpe_match", 0)
-            )
-            for drv in matches.only("pk").annotate(**annotations)
-        },
-        count=count,
-    )
+    matches: dict[MatchKey, set[int]] = {}
+    for key in match_keys:
+        match key:
+            case PackageName(name) | Product(name):
+                matches[key] = by_name[name]
+            case CPEpair(vendor, product):
+                matches[key] = by_cpe[vendor, product]
+    return matches
+
+
+def assign_provenance(
+    match_keys: set[MatchKey],
+    matches: dict[MatchKey, set[int]],
+) -> dict[int, ProvenanceFlags]:
+    provenance: dict[int, int] = {}
+    for key in match_keys:
+        for pk in matches[key]:
+            provenance[pk] = provenance.get(pk, 0) | key.flag.value
+    return {pk: ProvenanceFlags(flags) for pk, flags in provenance.items()}
 
 
 def build_new_links(container: Container) -> bool:
