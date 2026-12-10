@@ -66,6 +66,14 @@ def ensure_benchmark_evaluation() -> models.NixEvaluation:
     return evaluation
 
 
+def ensure_training_organization() -> models.Organization:
+    organization, _ = models.Organization.objects.get_or_create(
+        uuid=TRAINING_ORG_UUID,
+        defaults={"short_name": "training-data"},
+    )
+    return organization
+
+
 def pick_first_container(
     proposal: models.CVEDerivationClusterProposal,
 ) -> models.Container | None:
@@ -340,10 +348,7 @@ class CVEDerivationClusterProposal(serializers.ModelSerializer):
         overlays_data = validated_data.pop("package_overlays", [])
 
         models.CveRecord.objects.filter(cve_id=cve_id).delete()
-        org, _ = models.Organization.objects.get_or_create(
-            uuid=TRAINING_ORG_UUID,
-            defaults={"short_name": "training-data"},
-        )
+        org = validated_data.pop("organization", None) or ensure_training_organization()
 
         cve = models.CveRecord.objects.create(cve_id=cve_id, assigner=org)
         container = models.Container.objects.create(
