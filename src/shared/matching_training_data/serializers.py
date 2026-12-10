@@ -338,7 +338,9 @@ class CVEDerivationClusterProposal(serializers.ModelSerializer):
         links_data = validated_data.pop("derivationclusterproposallink_set", [])
         overlays_data = validated_data.pop("package_overlays", [])
 
-        models.CveRecord.objects.filter(cve_id=cve_id).delete()
+        models.CveRecord.objects.filter(
+            cve_id=cve_id, assigner__uuid=TRAINING_ORG_UUID
+        ).delete()
         org, _ = models.Organization.objects.get_or_create(
             uuid=TRAINING_ORG_UUID,
             defaults={"short_name": "training-data"},

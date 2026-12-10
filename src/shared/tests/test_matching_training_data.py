@@ -9,6 +9,7 @@ from shared.matching_training_data import serializers
 from shared.matching_training_data.serializers import (
     BENCHMARK_RELEASE_BRANCH,
     SCHEMA_VERSION,
+    TRAINING_ORG_UUID,
     ensure_benchmark_evaluation,
 )
 from shared.models.cve import Container, CveRecord, Tag
@@ -284,9 +285,13 @@ def test_import_is_idempotent_by_cve_id(
 
     assert first.pk != second.pk
     assert (
-        CVEDerivationClusterProposal.objects.filter(cve__cve_id="CVE-2026-1111").count()
+        CVEDerivationClusterProposal.objects.filter(
+            cve__cve_id="CVE-2026-1111", cve__assigner__uuid=TRAINING_ORG_UUID
+        ).count()
         == 1
     )
+    assert CveRecord.objects.filter(pk=container.cve.pk).exists()
+    assert CVEDerivationClusterProposal.objects.filter(pk=proposal.pk).exists()
 
 
 def test_export_skips_overlay_on_unlinked_package(
