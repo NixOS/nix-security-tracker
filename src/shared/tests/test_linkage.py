@@ -3,6 +3,7 @@ from datetime import timedelta
 from unittest import mock
 
 import pytest
+from django.conf import settings
 from django.test import override_settings
 
 from shared.cache_suggestions import cache_suggestion
@@ -26,6 +27,7 @@ from shared.models.nix_evaluation import (
     NixpkgsBranch,
 )
 from shared.models.package import Package, PackageDerivation
+from shared.package_clustering import cluster_packages
 
 
 def test_link_only_latest_eval(
@@ -708,6 +710,47 @@ def test_unclustered_drv_gets_auto_clustered_for_package_links(
     assert proposal.status == CVEDerivationClusterProposal.Status.PENDING
     assert DerivationClusterProposalLink.objects.filter(proposal=proposal).count() == 1
     assert PackageClusterProposalLink.objects.filter(proposal=proposal).count() == 1
+
+
+def test_matching_keeps_tracking_branch_package_metadata(
+    make_container: Callable[..., Container],
+    make_branch: Callable[..., NixpkgsBranch],
+    make_channel: Callable[..., NixChannel],
+    make_evaluation: Callable[..., NixEvaluation],
+    make_drv: Callable[..., NixDerivation],
+) -> None:
+    """
+    Matching a derivation from another branch that is not clustered yet leaves the metadata the package got from the tracking branch alone.
+    """
+    stable = make_evaluation(
+        channel=make_channel(
+            channel_branch="nixos-26.05-small",
+            release_branch=make_branch(name="release-26.05"),
+            state=NixChannel.ChannelState.STABLE,
+        )
+    )
+    rolling = make_evaluation(
+        channel=make_channel(channel_branch=settings.TRACKING_BRANCH)
+    )
+    tracked = make_drv(
+        pname="python3-foo",
+        attribute="foo",
+        evaluation=rolling,
+        description="From tracking branch",
+    )
+    cluster_packages(NixDerivation.objects.filter(pk=tracked.pk))
+    make_drv(
+        pname="foo",
+        evaluation=stable,
+        description="From stable branch",
+    )
+    container = make_container(package_name="foo")
+
+    assert build_new_links(container)
+
+    package = tracked.package_link.package
+    assert package.name == "python3-foo"
+    assert package.description == "From tracking branch"
 
 
 def test_multiple_drvs_same_package_produce_one_package_link(

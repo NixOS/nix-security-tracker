@@ -57,23 +57,20 @@ manage test -- --pyargs shared
 
 Set the `--pyargs` parameter to test one of [the available Django applications](../CONTRIBUTING.md#directory-structure).
 
-Run all tests from your host:
+Run [integration tests](../nix/tests/default.nix) from your host:
 
 ```console
 nix-build -A tests
 ```
 
-This runs the [application tests](../nix/tests/pytest.nix) as one derivation per Django application, and [integration tests](../nix/tests/default.nix) in a virtual machine.
-Select one with, for example, `nix-build -A tests.shared` or `nix-build -A tests.vm`.
-
-Interact with the virtual machines involved in the integration test:
+Interact with the virtual machines involved in a test:
 
 ```
-$(nix-build -A tests.vm.driverInteractive)/bin/nixos-test-driver
+$(nix-build -A tests.driverInteractive)/bin/nixos-test-driver
 ```
 
 > [!NOTE]
-> All tests run [on each pull request](../.github/workflows/builds.yaml).
+> Integration tests run [on each pull request](../.github/workflows/builds.yaml) and include the application tests.
 
 ## Debugging
 

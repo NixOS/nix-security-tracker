@@ -33,10 +33,7 @@ class Command(BaseCommand):
         )
         total = unmatched.count()
         self.stdout.write(f"Clustering {total} derivations...")
-        # The backfill never updates existing package metadata, that is the listener's job.
-        # update_packages=False ensures we only assign derivations to packages without
-        # touching homepage/description, regardless of channel type.
-        result = cluster_packages(unmatched, update_packages=False)
+        result = cluster_packages(unmatched)
 
         self.stdout.write(
             self.style.SUCCESS(

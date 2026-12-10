@@ -242,14 +242,9 @@ class Settings(BaseSettings):
         SERVER_EMAIL: str = ""
         PACKAGE_CLUSTERING_BATCH_SIZE: int = Field(
             description="""
-            Batch size for package clustering, which uses advisory locks and thus needs to be scaled to the database settings which limit the maximum number of simultaneously locked rows.
-
-            The default is computed from Postgresql default settings for `max_connections` (100) and `max_locks_per_transaction` (64) and some margin to cover for expected parallelism.
-
-            https://www.postgresql.org/docs/current/runtime-config-connection.html#GUC-MAX-CONNECTIONS
-            https://www.postgresql.org/docs/current/runtime-config-locks.html#GUC-MAX-LOCKS-PER-TRANSACTION
+            Number of derivations clustered into packages per transaction.
             """,
-            default=100 * 64 // 2,
+            default=3000,
         )
         API_THROTTLE_ANONYMOUS: str = "30/min"
         API_THROTTLE_AUTHENTICATED: str = "600/min"

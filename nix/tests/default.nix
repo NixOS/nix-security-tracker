@@ -52,6 +52,14 @@ pkgs.testers.runNixOSTest {
     {
       imports = [ module ];
 
+      services.postgresql.ensureUsers = [
+        {
+          name = application;
+          ensureDBOwnership = true;
+          ensureClauses.createdb = true;
+        }
+      ];
+
       services.${application} = {
         enable = true;
         production = false;
@@ -68,6 +76,9 @@ pkgs.testers.runNixOSTest {
           GH_SECURITY_TEAM = "dummy-security";
           GH_ISSUES_LABELS = [ "label with spaces" ];
           BASE_URL = "https://example.org";
+        };
+        env = {
+          inherit (cfg.package.passthru) PLAYWRIGHT_BROWSERS_PATH;
         };
         manage-prefix = "test-";
         secrets =
@@ -145,6 +156,25 @@ pkgs.testers.runNixOSTest {
           assert NixEvaluation.objects.count() == 1
         ''}
 
+      with subtest("Application tests"):
+        ${
+          ""
+          /*
+            NOTE(@fricklerhandwerk): `pytest` searches in the working directory.
+            In this environment it can't discover what's needed on its own.
+            It's easiest to list the modules under test explicitly, which are found through `$PYTHONPATH`.
+          */
+        }server.succeed("test-manage test -- --pyargs shared -v --reuse-db | tee /dev/ttyS0")
+        ${
+          ""
+          /*
+            NOTE(@fricklerhandwerk): We must test modules in separate invocations.
+            Importing fixtures from one module in another doesn't work in one invocation of `pytest`.
+            This is because `conftest.py` files are discovered from the provided module names and registered globally.
+          */
+        }server.succeed("test-manage test -- --pyargs api -v --reuse-db | tee /dev/ttyS0")
+        server.succeed("test-manage test -- --pyargs webview -v --reuse-db | tee /dev/ttyS0")
+
       with subtest("Check that Prometheus exporters are running"):
         server.wait_for_unit("prometheus-node-exporter.service")
         server.wait_for_unit("prometheus-postgres-exporter.service")
@@ -173,7 +203,7 @@ pkgs.testers.runNixOSTest {
 
       with subtest("Check that evaluations succeed"):
           ${
-            # NOTE(@fricklerhandwerk): We do this at the end since it takes a while, and the evaluation runs in the background during the other checks.
+            # NOTE(@fricklerhandwerk): We do this at the end since it takes a while and would otherwise stall the Django tests.
             in-shell "wait_until_succeeds" ''
               from shared.models import (
                 NixChannel,

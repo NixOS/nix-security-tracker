@@ -162,14 +162,6 @@ in
         PRODUCTION = cfg.production;
         STATIC_ROOT = "/var/lib/nix-security-tracker/static/"; # trailing slash is required!
         VITE_MANIFEST_PATH = "${cfg.frontend}/.vite/manifest.json";
-        PACKAGE_CLUSTERING_BATCH_SIZE =
-          let
-            parallelism = cfg.suggestionRefreshProcesses + 1; # account for periodic backfill
-            # fall back to implicit Postgres defaults
-            connections = config.services.postgresql.settings.max_connections or 100;
-            locks = config.services.postgresql.settings.max_locks_per_transaction or 64;
-          in
-          connections * locks / parallelism * 4 / 5; # add some margin for other transactions
         REVISION =
           (builtins.fetchGit {
             url = ../.;

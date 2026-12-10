@@ -9,7 +9,6 @@ from django.contrib.postgres.search import TrigramWordSimilarity
 from django.db import transaction
 from django.db.models import (
     Case,
-    Exists,
     F,
     OuterRef,
     Prefetch,
@@ -24,6 +23,7 @@ from django.db.models.functions import Greatest, Length
 from shared.models.nix_evaluation import (
     NixDerivation,
     NixDerivationMeta,
+    NixEvaluation,
     parse_drv_name,
 )
 from shared.models.package import Package, PackageAttrpath, PackageDerivation
@@ -50,7 +50,6 @@ class ClusterResult:
 
 def cluster_packages(
     derivations: QuerySet[NixDerivation],
-    update_packages: bool = False,
     batch_size: int = settings.PACKAGE_CLUSTERING_BATCH_SIZE,
 ) -> ClusterResult:
     """
@@ -60,11 +59,7 @@ def cluster_packages(
     """
     result = ClusterResult()
     while True:
-        batch = _cluster_batch(
-            derivations,
-            update_packages=update_packages,
-            batch_size=batch_size,
-        )
+        batch = _cluster_batch(derivations, batch_size=batch_size)
         if not batch.packages_updated and not batch.packages_created:
             break
         logger.debug(
@@ -80,20 +75,31 @@ def cluster_packages(
 def _cluster_batch(
     derivations: QuerySet[NixDerivation],
     batch_size: int,
-    update_packages: bool,
 ) -> ClusterResult:
     """
     For each derivation-path group:
-    1. If any attrpath in the group is already registered, use the associated package.
-    2. Otherwise find or create a package by `(pname, homepage)`, with intra-batch deduplication so two derivations with the same key share one package.
+    1. If any attrpath in the group is already registered, use the associated package, whatever its pname or homepage.
+    2. Otherwise use the oldest package with the same `(pname, homepage)`, or create one.
+       `(pname, homepage)` is a clustering heuristic, not an identity: packages are equivalence classes
+       over attrpaths curated by users, so several packages may share it.
+       Groups in the same batch with the same key share one package.
+       E.g. given package `foo` (attrpath `foo`, homepage `foo.com`):
+       - attrpath `python3.foo`, pname `python-foo`, homepage `foo.com` -> new package `python-foo`
+       - attrpath `foo`, pname `python-foo` -> package `foo`
+       - attrpath `python3.foo`, pname `foo`, homepage `foo.com` -> package `foo`, which gains attrpath `python3.foo`
     3. Register any new attrpaths for the resolved package.
 
     Newly created packages inherit `homepage` and `description` from the derivation that brought them in.
-    For existing packages, `homepage` and `description` are overwritten only when `update_packages`.
-    Maintainers are replaced by those of the package's derivations on the tracking branch, if the batch has any, since that's the source of truth for maintainers.
+    For existing packages, `name`, `homepage` and `description` are overwritten only from derivations of the latest completed evaluation on the tracking branch.
+    `name` is then only replaced by a shorter pname, so a package keeps the shortest name of its derivations.
+    Maintainers are replaced by those of the package's derivations of the latest completed evaluation on the tracking branch, if the batch has any, since that's the source of truth for maintainers.
     After assignment, `homepage` and `description` are nulled on the clustered derivations since the deduplicated values now live on the package.
     """
     with transaction.atomic():
+        # Serialize clustering globally: row locks only protect the selected derivations,
+        # `xact=True` releases the lock when the transaction ends.
+        pglock.advisory("package-clustering", xact=True).acquire()
+
         batch_pks = list(
             derivations.filter(
                 package_link__isnull=True,
@@ -112,14 +118,6 @@ def _cluster_batch(
         drvs: list[dict] = list(
             NixDerivation.objects.filter(pk__in=batch_pks, package_link__isnull=True)
             .select_for_update(skip_locked=True, of=("self",))
-            .annotate(
-                on_tracking_branch=Exists(
-                    NixDerivation.objects.filter(
-                        pk=OuterRef("pk"),
-                        parent_evaluation__on_branches__name=settings.TRACKING_BRANCH,
-                    )
-                )
-            )
             .values_list(
                 "pk",
                 "attribute",
@@ -128,42 +126,42 @@ def _cluster_batch(
                 "metadata_id",
                 "metadata__homepage",
                 "metadata__description",
-                "on_tracking_branch",
+                "parent_evaluation_id",
                 named=True,
             )
             .order_by("derivation_path")
         )
 
-        # Serialize clustering on attrpath.
-        # Row locking only protects the selected derivations, not the links to new attrpaths.
-        # Without this advisory lock, concurrent workers can race on the same attrpath and assign derivations to inconsistent packages.
-        # Sorted so overlapping lock sequences cannot run in opposite orders and deadlock.
-        for attribute in sorted({drv.attribute for drv in drvs}):
-            # `xact=True` releases the lock when the surrounding transaction ends.
-            pglock.advisory(attribute, xact=True).acquire()
-
         # NOTE(@fricklerhandwerk): Extracted query into procedure to instrument testing against race conditions.
         attrpath_to_pkg = package_from_attrs(drvs)
 
-        # Metadata of the derivations on the tracking branch, per package, to take maintainers from.
+        # Metadata of the derivations of the latest evaluation on the tracking branch, per package, to take maintainers from.
         maintainer_sources: dict[int, set[int]] = defaultdict(set)
 
         new_links: list[PackageDerivation] = []
         new_attrpaths: list[PackageAttrpath] = []
-        # Deduplicates across groups that share the same `(pname, homepage)` but have different derivation paths.
         seen: dict[tuple[str, str | None], Package] = {}
         updated: set[int] = set()
         created: set[int] = set()
-        # Packages whose `homepage`/`description` should be updated; stores the values directly
+        # Packages whose `name`/`homepage`/`description` should be updated; stores the values directly
         # rather than holding a reference to the full derivation row.
-        to_update: dict[int, tuple[str | None, str | None]] = {}
+        to_update: dict[int, tuple[str, str | None, str | None]] = {}
         done: list[int] = []
+
+        latest_tracking_evaluation = dict(
+            NixEvaluation.objects.latest_completed_per_branch().values_list(
+                "on_branches__name", "pk"
+            )
+        ).get(settings.TRACKING_BRANCH)
 
         for _, group_iter in groupby(drvs, key=lambda drv: drv.derivation_path):
             group = list(group_iter)
             # Any drv in the group is representative for name/homepage/description
             # since all drvs in a group share the same derivation_path.
             first = group[0]
+            update_package = any(
+                drv.parent_evaluation_id == latest_tracking_evaluation for drv in group
+            )
 
             pkg = next(
                 (
@@ -174,28 +172,41 @@ def _cluster_batch(
                 None,
             )
 
+            pname, _ = parse_drv_name(first.name)
+            homepage: str | None = first.metadata__homepage
+            description: str | None = first.metadata__description
+            key = (pname, homepage)
+
             if pkg is None:
-                pname, _ = parse_drv_name(first.name)
-                homepage: str | None = first.metadata__homepage
-                description: str | None = first.metadata__description
-                key = (pname, homepage)
+                # FIXME(@fricklerhandwerk): Figure out a way to express the `<package>_<version>` pattern.
+                # Right now we'd cluster `nodejs`, `nodejs_22`, `nodejs_24` into one package although they point to different NodeJS releases.
+                # We keep it that way for now, because triagers can merge and split packages dynamically and ignoring will be per attribute.
+                # But eventually this should get fixed, because otherwise it will create churn for users.
                 if key not in seen:
-                    pkg, was_created = Package.objects.get_or_create(
-                        name=pname,
-                        homepage=homepage,
-                        defaults={"description": description},
+                    # Several packages may share the key; prefer the oldest, most likely curated one.
+                    # `homepage=None` filters with `IS NULL`, so missing homepages match each other.
+                    existing = (
+                        Package.objects.filter(name=pname, homepage=homepage)
+                        .order_by("pk")
+                        .first()
                     )
-                    seen[key] = pkg
-                    if was_created:
-                        created.add(pkg.pk)
-                    elif update_packages:
-                        to_update[pkg.pk] = (homepage, description)
+                    if existing is None:
+                        existing = Package.objects.create(
+                            name=pname, homepage=homepage, description=description
+                        )
+                        created.add(existing.pk)
+                    elif update_package:
+                        _update_with_shortest_name(
+                            to_update, existing.pk, (pname, homepage, description)
+                        )
+                    seen[key] = existing
                 pkg = seen[key]
-            elif update_packages:
-                to_update[pkg.pk] = (
-                    first.metadata__homepage,
-                    first.metadata__description,
+            elif update_package:
+                _update_with_shortest_name(
+                    to_update, pkg.pk, (pname, homepage, description)
                 )
+                # Later groups in this batch should find the package under its updated key.
+                seen.setdefault(key, pkg)
 
             updated.add(pkg.pk)
             for drv in group:
@@ -205,37 +216,21 @@ def _cluster_batch(
                     )
                 new_links.append(PackageDerivation(derivation_id=drv.pk, package=pkg))
                 done.append(drv.metadata_id)
-                if drv.on_tracking_branch:
+                if drv.parent_evaluation_id == latest_tracking_evaluation:
                     maintainer_sources[pkg.pk].add(drv.metadata_id)
 
         PackageAttrpath.objects.bulk_create(new_attrpaths, ignore_conflicts=True)
         PackageDerivation.objects.bulk_create(new_links, ignore_conflicts=True)
         set_package_maintainers(maintainer_sources)
 
+        # Applied before the transaction commits, so the next batch matches on the updated values.
         if to_update:
-            # Keep the current homepage where updating it would collapse two distinct packages sharing a name.
-            # This would happen if one of them gets the homepage of the other one, including an empty homepage.
-            # FIXME(@fricklerhandwerk): Converging homepages mean the packages are the same, so they should be merged instead.
-            current: dict[int, tuple[str, str | None]] = {}
-            taken: dict[tuple[str, str | None], int] = {}
-            for pk, name, homepage in Package.objects.filter(
-                name__in=Package.objects.filter(pk__in=to_update).values("name")
-            ).values_list("pk", "name", "homepage"):
-                taken[(name, homepage)] = pk
-                if pk in to_update:
-                    current[pk] = (name, homepage)
-            for pk, (homepage, description) in to_update.items():
-                name, current_homepage = current[pk]
-                # Claiming the new identity prevents two packages within the batch from colliding with each other.
-                if taken.setdefault((name, homepage), pk) != pk:
-                    to_update[pk] = (current_homepage, description)
-
-            packages = list(Package.objects.filter(pk__in=to_update).only("pk"))
+            packages = list(Package.objects.filter(pk__in=to_update).only("pk", "name"))
             for pkg in packages:
-                homepage, description = to_update[pkg.pk]
-                pkg.homepage = homepage
-                pkg.description = description
-            Package.objects.bulk_update(packages, ["homepage", "description"])
+                name, pkg.homepage, pkg.description = to_update[pkg.pk]
+                # Only rename to a shorter pname, so the package keeps the shortest name seen across batches.
+                pkg.name = min(pkg.name, name, key=len)
+            Package.objects.bulk_update(packages, ["name", "homepage", "description"])
 
         # The values now live on the package; clear the per-derivation copies to reclaim space.
         NixDerivationMeta.objects.filter(pk__in=done).update(
@@ -249,6 +244,21 @@ def _cluster_batch(
         attrpaths_updated=len(attrpath_to_pkg),
         attrpaths_created=len(new_attrpaths),
     )
+
+
+def _update_with_shortest_name(
+    to_update: dict[int, tuple[str, str | None, str | None]],
+    package_id: int,
+    values: tuple[str, str | None, str | None],
+) -> None:
+    """
+    Record `(name, homepage, description)` to update a package with,
+    keeping the values with the shortest pname if several derivations in the batch update the same package.
+    """
+    current = to_update.get(package_id)
+    name = values[0]
+    if current is None or len(name) < len(current[0]):
+        to_update[package_id] = values
 
 
 def set_package_maintainers(maintainer_sources: dict[int, set[int]]) -> None:
