@@ -365,16 +365,30 @@ class CVEDerivationClusterProposal(serializers.ModelSerializer):
         )
         container.tags.add(*tags, *new_tags)
 
-        for affected_data in container_data.get("affected") or []:
-            affected = models.AffectedProduct.objects.create(
-                vendor=affected_data.get("vendor"),
-                product=affected_data.get("product"),
-                package_name=affected_data.get("package_name"),
+        affected_data = container_data.get("affected") or []
+        affected = models.AffectedProduct.objects.bulk_create(
+            models.AffectedProduct(
+                vendor=data.get("vendor"),
+                product=data.get("product"),
+                package_name=data.get("package_name"),
             )
-            for cpe_name in affected_data.get("cpes") or []:
-                cpe, _ = models.Cpe.objects.get_or_create(name=cpe_name)
-                affected.cpes.add(cpe)
-            container.affected.add(affected)
+            for data in affected_data
+        )
+        container.affected.add(*affected)
+
+        cpe_names = {name for data in affected_data for name in data.get("cpes") or []}
+        cpes = models.Cpe.objects.filter(name__in=cpe_names)
+        new_cpes = models.Cpe.objects.bulk_create(
+            models.Cpe(name=name) for name in cpe_names - {cpe.name for cpe in cpes}
+        )
+        cpe_by_name = {cpe.name: cpe for cpe in [*cpes, *new_cpes]}
+        models.AffectedProduct.cpes.through.objects.bulk_create(
+            models.AffectedProduct.cpes.through(
+                affectedproduct=product, cpe=cpe_by_name[name]
+            )
+            for product, data in zip(affected, affected_data)
+            for name in set(data.get("cpes") or [])
+        )
 
         by_fingerprint: dict[DerivationKey, models.NixDerivation] = {}
         metas: list[models.NixDerivationMeta] = []
