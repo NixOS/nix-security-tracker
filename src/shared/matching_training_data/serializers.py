@@ -329,7 +329,7 @@ class CVEDerivationClusterProposal(serializers.ModelSerializer):
             "ignored_packages": self.get_ignored_packages(instance),
         }
 
-    @transaction.atomic
+    @transaction.atomic(savepoint=False)
     def create(
         self, validated_data: dict[str, Any]
     ) -> models.CVEDerivationClusterProposal:
