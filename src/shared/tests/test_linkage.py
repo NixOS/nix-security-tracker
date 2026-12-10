@@ -3,7 +3,9 @@ from datetime import timedelta
 from unittest import mock
 
 import pytest
+from django.db import connection
 from django.test import override_settings
+from django.test.utils import CaptureQueriesContext
 
 from shared.cache_suggestions import cache_suggestion
 from shared.listeners.automatic_linkage import (
@@ -223,6 +225,27 @@ def test_batch_matches_each_container_by_its_own_keys(
 
     assert set(outcomes[foo].provenance) == {foo_drv}
     assert set(outcomes[bar].provenance) == {bar_drv}
+
+
+def test_batch_queries_do_not_grow_with_containers(
+    make_container: Callable[..., Container],
+    make_drv: Callable[..., NixDerivation],
+) -> None:
+    make_drv(pname="foo")
+    pks = [
+        make_container(cve_id=f"CVE-2025-{i:04}", package_name="foo", product=None).pk
+        for i in range(3)
+    ]
+
+    def count_queries(batch_pks: list[int]) -> int:
+        batch = list(Container.objects.filter(pk__in=batch_pks))
+        with CaptureQueriesContext(connection) as queries:
+            for outcome in resolve_linkage_candidates(batch).values():
+                list(outcome.provenance)
+        return len(queries)
+
+    one = count_queries(pks[:1])
+    assert count_queries(pks) == one
 
 
 def test_exclusively_hosted_service_creates_rejected_proposal(
