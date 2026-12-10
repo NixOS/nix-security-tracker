@@ -70,7 +70,7 @@ class Command(BaseCommand):
         # Quiet the import: pgpubsub insert triggers would otherwise enqueue
         # cache/linkage notifications for every synthetic proposal.
         with pgtrigger.ignore():
-            ensure_benchmark_evaluation()
+            evaluation = ensure_benchmark_evaluation()
             for page_path in pages:
                 page_records = _load_records(page_path)
                 for raw in page_records:
@@ -86,7 +86,7 @@ class Command(BaseCommand):
                     try:
                         serializer = mtd.CVEDerivationClusterProposal(data=raw)
                         serializer.is_valid(raise_exception=True)
-                        serializer.save()
+                        serializer.save(evaluation=evaluation)
                     except Exception as exc:
                         raise CommandError(
                             f"Failed importing {cve_id} from {page_path.name}"
