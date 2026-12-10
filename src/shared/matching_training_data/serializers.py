@@ -369,6 +369,7 @@ class CVEDerivationClusterProposal(serializers.ModelSerializer):
             container.affected.add(affected)
 
         by_fingerprint: dict[DerivationKey, models.NixDerivation] = {}
+        metas: list[models.NixDerivationMeta] = []
         for link_data in links_data:
             drv_data = link_data["derivation"]
             attribute = drv_data["attribute"]
@@ -386,7 +387,7 @@ class CVEDerivationClusterProposal(serializers.ModelSerializer):
                 meta_name=name,
             )
             if key not in by_fingerprint:
-                meta = models.NixDerivationMeta.objects.create(
+                meta = models.NixDerivationMeta(
                     description="Imported training derivation",
                     homepage=None,
                     insecure=False,
@@ -398,7 +399,8 @@ class CVEDerivationClusterProposal(serializers.ModelSerializer):
                         drv_data.get("known_vulnerabilities") or []
                     ),
                 )
-                by_fingerprint[key] = models.NixDerivation.objects.create(
+                metas.append(meta)
+                by_fingerprint[key] = models.NixDerivation(
                     attribute=attribute,
                     derivation_path=drv_path,
                     name=name,
@@ -406,6 +408,8 @@ class CVEDerivationClusterProposal(serializers.ModelSerializer):
                     system=system,
                     parent_evaluation=evaluation,
                 )
+        models.NixDerivationMeta.objects.bulk_create(metas)
+        models.NixDerivation.objects.bulk_create(by_fingerprint.values())
 
         proposal = models.CVEDerivationClusterProposal.objects.create(
             cve=cve,
