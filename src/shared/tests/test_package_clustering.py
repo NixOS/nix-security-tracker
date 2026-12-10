@@ -153,7 +153,7 @@ def test_attrpath_match_takes_precedence_over_pname(
 ) -> None:
     """
     Test a derivation whose attrpath is already registered joins that package even if its pname differs.
-    The package name is updated to the derivation's pname.
+    The package keeps its name, since it is shorter than the derivation's pname.
     """
     existing = make_package(name="foo", homepage="https://foo.com", attrpath="foo")
     drv = make_drv(pname="python-foo", attribute="foo", homepage="https://foo.com")
@@ -162,9 +162,57 @@ def test_attrpath_match_takes_precedence_over_pname(
 
     assert PackageDerivation.objects.get(derivation=drv).package == existing
     existing.refresh_from_db()
-    assert existing.name == "python-foo"
+    assert existing.name == "foo"
     assert Package.objects.count() == 1
     assert PackageAttrpath.objects.count() == 1
+
+
+def test_update_packages_takes_shortest_pname(
+    make_drv: Callable[..., NixDerivation],
+    make_package: Callable[..., Package],
+) -> None:
+    """
+    Test when several derivations in a batch update the same package, it gets the shortest pname.
+    """
+    existing = make_package(name="old-name", homepage="https://foo.com", attrpath="foo")
+    PackageAttrpath.objects.create(package=existing, attrpath="python3.foo")
+    drvs = [
+        make_drv(
+            pname="python3-foo", attribute="python3.foo", homepage="https://foo.com"
+        ),
+        make_drv(pname="foo", attribute="foo", homepage="https://foo.com"),
+    ]
+
+    cluster_packages(
+        NixDerivation.objects.filter(pk__in=[drv.pk for drv in drvs]),
+        update_packages=True,
+    )
+
+    existing.refresh_from_db()
+    assert existing.name == "foo"
+    assert Package.objects.count() == 1
+
+
+def test_update_packages_keeps_shorter_current_name(
+    make_drv: Callable[..., NixDerivation],
+    make_package: Callable[..., Package],
+) -> None:
+    """
+    Test a package keeps its current name if it is shorter than the derivation's pname,
+    while `homepage` and `description` are still updated.
+    """
+    existing = make_package(
+        name="foo", homepage="https://old.foo.com", attrpath="python3.foo"
+    )
+    drv = make_drv(
+        pname="python3-foo", attribute="python3.foo", homepage="https://foo.com"
+    )
+
+    cluster_packages(NixDerivation.objects.filter(pk=drv.pk), update_packages=True)
+
+    existing.refresh_from_db()
+    assert existing.name == "foo"
+    assert existing.homepage == "https://foo.com"
 
 
 def test_duplicate_name_homepage_joins_oldest_package(

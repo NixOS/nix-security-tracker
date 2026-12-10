@@ -97,6 +97,7 @@ def _cluster_batch(
 
     Newly created packages inherit `homepage` and `description` from the derivation that brought them in.
     For existing packages, `name`, `homepage` and `description` are overwritten only when `update_packages`.
+    `name` is then only replaced by a shorter pname, so a package keeps the shortest name of its derivations.
     Maintainers are replaced by those of the package's derivations on the tracking branch, if the batch has any, since that's the source of truth for maintainers.
     After assignment, `homepage` and `description` are nulled on the clustered derivations since the deduplicated values now live on the package.
     """
@@ -200,11 +201,15 @@ def _cluster_batch(
                         )
                         created.add(existing.pk)
                     elif update_packages:
-                        to_update[existing.pk] = (pname, homepage, description)
+                        _update_with_shortest_name(
+                            to_update, existing.pk, (pname, homepage, description)
+                        )
                     seen[key] = existing
                 pkg = seen[key]
             elif update_packages:
-                to_update[pkg.pk] = (pname, homepage, description)
+                _update_with_shortest_name(
+                    to_update, pkg.pk, (pname, homepage, description)
+                )
                 # Later groups in this batch should find the package under its updated key.
                 seen.setdefault(key, pkg)
 
@@ -225,9 +230,11 @@ def _cluster_batch(
 
         # Applied before the transaction commits, so the next batch matches on the updated values.
         if to_update:
-            packages = list(Package.objects.filter(pk__in=to_update).only("pk"))
+            packages = list(Package.objects.filter(pk__in=to_update).only("pk", "name"))
             for pkg in packages:
-                pkg.name, pkg.homepage, pkg.description = to_update[pkg.pk]
+                name, pkg.homepage, pkg.description = to_update[pkg.pk]
+                # Only rename to a shorter pname, so the package keeps the shortest name seen across batches.
+                pkg.name = min(pkg.name, name, key=len)
             Package.objects.bulk_update(packages, ["name", "homepage", "description"])
 
         # The values now live on the package; clear the per-derivation copies to reclaim space.
@@ -242,6 +249,21 @@ def _cluster_batch(
         attrpaths_updated=len(attrpath_to_pkg),
         attrpaths_created=len(new_attrpaths),
     )
+
+
+def _update_with_shortest_name(
+    to_update: dict[int, tuple[str, str | None, str | None]],
+    package_id: int,
+    values: tuple[str, str | None, str | None],
+) -> None:
+    """
+    Record `(name, homepage, description)` to update a package with,
+    keeping the values with the shortest pname if several derivations in the batch update the same package.
+    """
+    current = to_update.get(package_id)
+    name = values[0]
+    if current is None or len(name) < len(current[0]):
+        to_update[package_id] = values
 
 
 def set_package_maintainers(maintainer_sources: dict[int, set[int]]) -> None:
