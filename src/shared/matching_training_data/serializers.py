@@ -357,12 +357,13 @@ class CVEDerivationClusterProposal(serializers.ModelSerializer):
             title=f"Training data for {cve_id}",
         )
 
-        tag_objs = []
-        for value in container_data.get("tags") or []:
-            tag, _ = models.Tag.objects.get_or_create(value=value)
-            tag_objs.append(tag)
-        if tag_objs:
-            container.tags.set(tag_objs)
+        tag_values = set(container_data.get("tags") or [])
+        tags = models.Tag.objects.filter(value__in=tag_values)
+        new_tags = models.Tag.objects.bulk_create(
+            models.Tag(value=value)
+            for value in tag_values - {tag.value for tag in tags}
+        )
+        container.tags.add(*tags, *new_tags)
 
         for affected_data in container_data.get("affected") or []:
             affected = models.AffectedProduct.objects.create(
