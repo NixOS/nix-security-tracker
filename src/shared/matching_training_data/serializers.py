@@ -19,7 +19,6 @@ from rest_framework import serializers
 
 from shared import models
 from shared.evaluation import DerivationKey, derivation_as_key
-from shared.package_clustering import cluster_packages
 
 # 2: Links of manually added packages, with the `MANUAL` provenance flag.
 SCHEMA_VERSION = 2
@@ -446,13 +445,6 @@ class CVEDerivationClusterProposal(serializers.ModelSerializer):
             for derivation, flags in flags_by_derivation.items()
         )
 
-        # Overlays refer to packages, so the imported derivations need to be
-        # clustered into packages first, as it happens on evaluation ingestion.
-        cluster_packages(
-            models.NixDerivation.objects.filter(
-                pk__in=[drv.pk for drv in by_fingerprint.values()]
-            )
-        )
         for overlay in overlays_data:
             models.PackageOverlay.objects.create(
                 suggestion=proposal,
