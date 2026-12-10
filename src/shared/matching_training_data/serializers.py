@@ -330,7 +330,9 @@ class CVEDerivationClusterProposal(serializers.ModelSerializer):
 
         Idempotent per ``cve_id``: any existing CVE with that id is replaced.
         """
-        evaluation = ensure_benchmark_evaluation()
+        evaluation = (
+            validated_data.pop("evaluation", None) or ensure_benchmark_evaluation()
+        )
         validated_data.pop("schema_version")
         cve_id = validated_data.pop("cve_id")
         container_data = validated_data.pop("container")
