@@ -338,8 +338,18 @@ class CVEDerivationClusterProposal(serializers.ModelSerializer):
         links_data = validated_data.pop("derivationclusterproposallink_set", [])
         overlays_data = validated_data.pop("package_overlays", [])
 
-        models.CveRecord.objects.filter(
+        earlier_copy = models.CveRecord.objects.filter(
             cve_id=cve_id, assigner__uuid=TRAINING_ORG_UUID
+        )
+        earlier_derivations = list(
+            models.NixDerivation.objects.filter(
+                derivationclusterproposallink__proposal__cve__in=earlier_copy,
+                parent_evaluation__on_branches__name=BENCHMARK_RELEASE_BRANCH,
+            ).values_list("pk", flat=True)
+        )
+        earlier_copy.delete()
+        models.NixDerivationMeta.objects.filter(
+            derivation__in=earlier_derivations
         ).delete()
         org, _ = models.Organization.objects.get_or_create(
             uuid=TRAINING_ORG_UUID,
