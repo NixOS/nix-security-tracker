@@ -8,7 +8,7 @@
 # ============================================================================
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 
 import pghistory
@@ -70,10 +70,27 @@ def resolve_linkage_candidates(
     Used by both initial link creation and suggestion refresh.
     """
     prefetch_related_objects(containers, "cve", "tags", "affected__cpes")
-    return {container: resolve_container_linkage(container) for container in containers}
+    outcomes, remaining = prefilter_containers(containers)
+    for container, match_keys in remaining.items():
+        outcomes[container] = build_suggestion(container, match_keys)
+    return outcomes
 
 
-def resolve_container_linkage(container: Container) -> LinkageOutcome:
+def prefilter_containers(
+    containers: Iterable[Container],
+) -> tuple[dict[Container, LinkageOutcome], dict[Container, set[MatchKey]]]:
+    rejections: dict[Container, LinkageOutcome] = {}
+    remaining: dict[Container, set[MatchKey]] = {}
+    for container in containers:
+        prefiltered = get_match_keys_or_reject(container)
+        if isinstance(prefiltered, LinkageOutcome):
+            rejections[container] = prefiltered
+        else:
+            remaining[container] = prefiltered
+    return rejections, remaining
+
+
+def get_match_keys_or_reject(container: Container) -> LinkageOutcome | set[MatchKey]:
     if any(tag.value == "exclusively-hosted-service" for tag in container.tags.all()):
         logger.info(
             "Container for '%s' is exclusively-hosted-service, rejecting without match.",
@@ -106,7 +123,14 @@ def resolve_container_linkage(container: Container) -> LinkageOutcome:
             ),
         )
 
-    candidates = produce_linkage_candidates(collect_match_keys(filtered_affected))
+    return collect_match_keys(filtered_affected)
+
+
+def build_suggestion(
+    container: Container,
+    match_keys: set[MatchKey],
+) -> LinkageOutcome:
+    candidates = produce_linkage_candidates(match_keys)
 
     if not candidates.count:
         logger.info("No derivations matching '%s'.", container.cve)
