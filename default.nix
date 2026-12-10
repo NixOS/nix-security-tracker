@@ -121,5 +121,18 @@ rec {
     '';
   };
 
-  tests = pkgs.callPackage ./nix/tests { inherit module; };
+  tests =
+    let
+      vm = pkgs.callPackage ./nix/tests { inherit module; };
+      server = vm.nodes.server;
+      cfg = server.services.nix-security-tracker;
+    in
+    {
+      inherit vm;
+    }
+    // pkgs.callPackage ./nix/tests/pytest.nix {
+      inherit (cfg) package settings secrets;
+      database-url = cfg.env.DATABASE_URL;
+      postgresql = server.services.postgresql.package;
+    };
 }
