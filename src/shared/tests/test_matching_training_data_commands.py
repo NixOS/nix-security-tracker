@@ -31,6 +31,11 @@ from shared.models.nix_evaluation import NixChannel, NixDerivation, NixEvaluatio
 from shared.models.package import Package
 
 
+@pytest.fixture(autouse=True)
+def debug_mode(settings: Any) -> None:
+    settings.DEBUG = True
+
+
 def _export(proposal: CVEDerivationClusterProposal) -> dict[str, Any]:
     return cast(dict[str, Any], dict(mtd.CVEDerivationClusterProposal(proposal).data))
 
@@ -408,6 +413,36 @@ def test_purge_removes_imported_training_data(tmp_path: Path, db: None) -> None:
     assert NixEvaluation.objects.filter(
         on_branches__name=BENCHMARK_RELEASE_BRANCH
     ).exists()
+
+
+@pytest.mark.parametrize(
+    "command, arguments",
+    [
+        ("import_matching_training_data", lambda pages: ["--input", str(pages)]),
+        ("purge_matching_training_data", lambda pages: []),
+    ],
+)
+def test_refused_outside_debug_mode(
+    tmp_path: Path,
+    settings: Any,
+    db: None,
+    command: str,
+    arguments: Callable[[Path], list[str]],
+) -> None:
+    (tmp_path / "page-00001.json").write_text(
+        json.dumps([_sample_api_record("CVE-2026-cmd-nodebug")]) + "\n",
+        encoding="utf-8",
+    )
+    call_command(
+        "import_matching_training_data", "--input", str(tmp_path), stdout=StringIO()
+    )
+    before = set(CveRecord.objects.values_list("pk", flat=True))
+    settings.DEBUG = False
+
+    with pytest.raises(CommandError):
+        call_command(command, *arguments(tmp_path), stdout=StringIO())
+
+    assert set(CveRecord.objects.values_list("pk", flat=True)) == before
 
 
 def test_purge_training_corpus_empty(db: None) -> None:
