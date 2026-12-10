@@ -44,6 +44,7 @@
   pytest-django,
   playwright,
   pytest-playwright,
+  pytest-postgresql,
   pytest-mock,
   pytest-socket,
   responses,
@@ -99,6 +100,7 @@ buildPythonPackage (finalAttrs: {
     pytest
     pytest-django
     pytest-playwright
+    pytest-postgresql
     pytest-mock
     pytest-socket
     responses
