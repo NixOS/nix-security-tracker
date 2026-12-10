@@ -691,6 +691,47 @@ def test_maintainers_from_latest_evaluation(
     assert list(latest.package_link.package.maintainers.all()) == [new_maintainer]
 
 
+@pytest.mark.xfail(strict=True)
+def test_maintainers_across_batches(
+    make_drv: Callable[..., NixDerivation],
+    make_maintainer: Callable[..., NixMaintainer],
+) -> None:
+    """
+    Package maintainers are those of all its derivations in the latest evaluation on the tracking branch, even when clustered in separate batches.
+    """
+    first = make_maintainer(github_id=1, github="first")
+    second = make_maintainer(github_id=2, github="second")
+    drv = make_drv(version="1.0", maintainer=first)
+    make_drv(version="2.0", attribute="foo_2", maintainer=second)
+
+    cluster_packages(NixDerivation.objects.all(), batch_size=1)
+
+    assert set(drv.package_link.package.maintainers.all()) == {first, second}
+
+
+@pytest.mark.xfail(strict=True)
+def test_homepage_and_description_across_batches(
+    make_drv: Callable[..., NixDerivation],
+    make_package: Callable[..., Package],
+) -> None:
+    """
+    Package homepage and description come from the derivation with the shortest name in the latest evaluation on the tracking branch, even when clustered in separate batches.
+    """
+    shortest = make_drv(pname="foo", homepage="https://foo.org", description="Foo")
+    other = make_drv(
+        pname="python-foo",
+        attribute="python3.foo",
+        homepage="https://python-foo.org",
+        description="Python Foo",
+    )
+    package = make_package(shortest, other, name="foo")
+
+    cluster_packages(NixDerivation.objects.all(), batch_size=1)
+
+    package.refresh_from_db()
+    assert (package.homepage, package.description) == ("https://foo.org", "Foo")
+
+
 def test_backfill_package_maintainers(
     drv: NixDerivation,
     maintainer: NixMaintainer,
