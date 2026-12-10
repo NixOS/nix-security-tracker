@@ -9,7 +9,6 @@ from django.contrib.postgres.search import TrigramWordSimilarity
 from django.db import transaction
 from django.db.models import (
     Case,
-    Exists,
     F,
     OuterRef,
     Prefetch,
@@ -24,6 +23,7 @@ from django.db.models.functions import Greatest, Length
 from shared.models.nix_evaluation import (
     NixDerivation,
     NixDerivationMeta,
+    NixEvaluation,
     parse_drv_name,
 )
 from shared.models.package import Package, PackageAttrpath, PackageDerivation
@@ -50,7 +50,6 @@ class ClusterResult:
 
 def cluster_packages(
     derivations: QuerySet[NixDerivation],
-    update_packages: bool = False,
     batch_size: int = settings.PACKAGE_CLUSTERING_BATCH_SIZE,
     lock_timeout: float | None = None,
 ) -> ClusterResult:
@@ -63,7 +62,6 @@ def cluster_packages(
     while True:
         batch = _cluster_batch(
             derivations,
-            update_packages=update_packages,
             batch_size=batch_size,
             lock_timeout=lock_timeout,
         )
@@ -82,7 +80,6 @@ def cluster_packages(
 def _cluster_batch(
     derivations: QuerySet[NixDerivation],
     batch_size: int,
-    update_packages: bool,
     lock_timeout: float | None = None,
 ) -> ClusterResult:
     """
@@ -99,9 +96,9 @@ def _cluster_batch(
     3. Register any new attrpaths for the resolved package.
 
     Newly created packages inherit `homepage` and `description` from the derivation that brought them in.
-    For existing packages, `name`, `homepage` and `description` are overwritten only when `update_packages`.
+    For existing packages, `name`, `homepage` and `description` are overwritten only from derivations of the latest completed evaluation on the tracking branch.
     `name` is then only replaced by a shorter pname, so a package keeps the shortest name of its derivations.
-    Maintainers are replaced by those of the package's derivations on the tracking branch, if the batch has any, since that's the source of truth for maintainers.
+    Maintainers are replaced by those of the package's derivations of the latest completed evaluation on the tracking branch, if the batch has any, since that's the source of truth for maintainers.
     After assignment, `homepage` and `description` are nulled on the clustered derivations since the deduplicated values now live on the package.
     """
     with transaction.atomic():
@@ -142,14 +139,6 @@ def _cluster_batch(
         drvs: list[dict] = list(
             NixDerivation.objects.filter(pk__in=batch_pks, package_link__isnull=True)
             .select_for_update(skip_locked=True, of=("self",))
-            .annotate(
-                on_tracking_branch=Exists(
-                    NixDerivation.objects.filter(
-                        pk=OuterRef("pk"),
-                        parent_evaluation__on_branches__name=settings.TRACKING_BRANCH,
-                    )
-                )
-            )
             .values_list(
                 "pk",
                 "attribute",
@@ -158,7 +147,7 @@ def _cluster_batch(
                 "metadata_id",
                 "metadata__homepage",
                 "metadata__description",
-                "on_tracking_branch",
+                "parent_evaluation_id",
                 named=True,
             )
             .order_by("derivation_path")
@@ -171,7 +160,7 @@ def _cluster_batch(
             ).select_related("package")
         }
 
-        # Metadata of the derivations on the tracking branch, per package, to take maintainers from.
+        # Metadata of the derivations of the latest evaluation on the tracking branch, per package, to take maintainers from.
         maintainer_sources: dict[int, set[int]] = defaultdict(set)
 
         new_links: list[PackageDerivation] = []
@@ -182,10 +171,16 @@ def _cluster_batch(
         to_update: defaultdict[int, list[Package]] = defaultdict(list)
         done: list[int] = []
 
+        latest_tracking_evaluation = dict(
+            NixEvaluation.objects.latest_completed_per_branch().values_list(
+                "on_branches__name", "pk"
+            )
+        ).get(settings.TRACKING_BRANCH)
+
         # Resolve groups with a registered attrpath first, so groups without one can join
         # those packages regardless of where they sort: derivation paths start with a hash,
         # so the order of groups is effectively random.
-        groups: list[tuple[list, tuple[str, str | None], Package | None]] = []
+        groups: list[tuple[list, tuple[str, str | None], Package | None, bool]] = []
         # Packages from this batch that derivations with each key were assigned to by attrpath.
         # The database doesn't have their pending updates yet, so it can't find them by key.
         by_attrpath: defaultdict[tuple[str, str | None], list[Package]] = defaultdict(
@@ -198,6 +193,9 @@ def _cluster_batch(
             first = group[0]
             pname, _ = parse_drv_name(first.name)
             key = (pname, first.metadata__homepage)
+            update_package = any(
+                drv.parent_evaluation_id == latest_tracking_evaluation for drv in group
+            )
             pkg = min(
                 (
                     attrpath_to_pkg[drv.attribute]
@@ -207,7 +205,7 @@ def _cluster_batch(
                 key=lambda p: p.pk,
                 default=None,
             )
-            if pkg is not None and update_packages:
+            if pkg is not None and update_package:
                 to_update[pkg.pk].append(
                     Package(
                         name=pname,
@@ -216,9 +214,9 @@ def _cluster_batch(
                     )
                 )
                 by_attrpath[key].append(pkg)
-            groups.append((group, key, pkg))
+            groups.append((group, key, pkg, update_package))
 
-        for group, key, pkg in groups:
+        for group, key, pkg, update_package in groups:
             if pkg is None:
                 # FIXME(@fricklerhandwerk): Figure out a way to express the `<package>_<version>` pattern.
                 # Right now we'd cluster `nodejs`, `nodejs_22`, `nodejs_24` into one package although they point to different NodeJS releases.
@@ -242,7 +240,7 @@ def _cluster_batch(
                         created.add(seen[key].pk)
                     else:
                         seen[key] = min(candidates, key=lambda p: p.pk)
-                        if pkg is not None and update_packages and seen[key] is pkg:
+                        if pkg is not None and update_package and seen[key] is pkg:
                             to_update[pkg.pk].append(
                                 Package(
                                     name=pname,
@@ -260,7 +258,7 @@ def _cluster_batch(
                     )
                 new_links.append(PackageDerivation(derivation_id=drv.pk, package=pkg))
                 done.append(drv.metadata_id)
-                if drv.on_tracking_branch:
+                if drv.parent_evaluation_id == latest_tracking_evaluation:
                     maintainer_sources[pkg.pk].add(drv.metadata_id)
 
         PackageAttrpath.objects.bulk_create(new_attrpaths, ignore_conflicts=True)
