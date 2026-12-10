@@ -96,7 +96,7 @@ def resolve_linkage_candidates(container: Container) -> LinkageOutcome:
             ),
         )
 
-    candidates = produce_linkage_candidates(filtered_affected)
+    candidates = produce_linkage_candidates(collect_match_keys(filtered_affected))
 
     if not candidates.count:
         logger.info("No derivations matching '%s'.", container.cve)
@@ -219,6 +219,46 @@ def _cpe_vendor_product_pairs(
     return pairs
 
 
+@dataclass(frozen=True)
+class PackageName:
+    name: str
+
+
+@dataclass(frozen=True)
+class Product:
+    name: str
+
+
+@dataclass(frozen=True)
+class CPEpair:
+    vendor: str
+    product: str
+
+
+MatchKey = PackageName | Product | CPEpair
+
+
+def collect_match_keys(affected_products: models.QuerySet) -> set[MatchKey]:
+    return (
+        {
+            PackageName(name)
+            for name in affected_products.exclude(
+                package_name__isnull=True
+            ).values_list("package_name", flat=True)
+        }
+        | {
+            Product(product)
+            for product in affected_products.exclude(product__isnull=True).values_list(
+                "product", flat=True
+            )
+        }
+        | {
+            CPEpair(vendor, product)
+            for vendor, product in _cpe_vendor_product_pairs(affected_products)
+        }
+    )
+
+
 @dataclass
 class Candidates:
     derivations: models.QuerySet
@@ -226,34 +266,22 @@ class Candidates:
 
 
 def produce_linkage_candidates(
-    filtered_affected: models.QuerySet,
+    match_keys: set[MatchKey],
 ) -> Candidates:
-    package_names = (
-        filtered_affected.exclude(package_name__isnull=True)
-        .values_list("package_name", flat=True)
-        .distinct()
-    )
-    products = (
-        filtered_affected.exclude(product__isnull=True)
-        .values_list("product", flat=True)
-        .distinct()
-    )
-    cpe_pairs = _cpe_vendor_product_pairs(filtered_affected)
-
     package_q = Q()
-    for name in package_names:
-        package_q |= Q(name__icontains=name)
-
     product_q = Q()
-    for product in products:
-        product_q |= Q(name__icontains=product)
-
     cpe_q = Q()
-    for vendor, product in cpe_pairs:
-        cpe_q |= Q(
-            metadata__cpe_vendor__iexact=vendor,
-            metadata__cpe_product__iexact=product,
-        )
+    for key in match_keys:
+        match key:
+            case PackageName(name):
+                package_q |= Q(name__icontains=name)
+            case Product(name):
+                product_q |= Q(name__icontains=name)
+            case CPEpair(vendor, product):
+                cpe_q |= Q(
+                    metadata__cpe_vendor__iexact=vendor,
+                    metadata__cpe_product__iexact=product,
+                )
 
     name_q = package_q | product_q
     # This does not seem to happen in practice though
