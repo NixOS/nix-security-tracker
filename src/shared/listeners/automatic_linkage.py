@@ -33,6 +33,7 @@ from shared.models.linkage import (
     ProvenanceFlags,
 )
 from shared.models.nix_evaluation import NixDerivation, NixEvaluation
+from shared.models.package import PackageDerivation
 from shared.package_clustering import cluster_packages
 
 logger = logging.getLogger(__name__)
@@ -54,16 +55,16 @@ class LinkageOutcome:
     """
     Result of evaluating a container's linkage candidates.
 
-    - rejection=None      no rejection; derivations holds links to attach
+    - rejection=None      no rejection; provenance holds links to attach
     - rejection set       container warrants a rejected proposal
     - too_many_matches set  more candidates than the limit; the proposal stays untriaged without links
-    - derivations=None    no links should be attached
-    - derivations=non-empty  links to attach
+    - provenance empty      no links should be attached
+    - provenance non-empty  links to attach
     """
 
     rejection: Rejection | None = None
     too_many_matches: TooManyMatches | None = None
-    derivations: models.QuerySet | None = field(default=None)
+    provenance: dict[NixDerivation, ProvenanceFlags] = field(default_factory=dict)
 
 
 def resolve_linkage_candidates(container: Container) -> LinkageOutcome:
@@ -127,51 +128,57 @@ def resolve_linkage_candidates(container: Container) -> LinkageOutcome:
             ),
         )
 
-    with_known_vuln = candidates.derivations.filter(
-        metadata__known_vulnerabilities__contains=[container.cve.cve_id],
-    )
+    provenance = {
+        drv: ProvenanceFlags(
+            getattr(drv, "package_match", 0)
+            | getattr(drv, "product_match", 0)
+            | getattr(drv, "cpe_match", 0)
+        )
+        for drv in candidates.derivations
+    }
+    with_known_vuln = {
+        drv: flags
+        for drv, flags in provenance.items()
+        if container.cve.cve_id in drv.metadata.known_vulnerabilities
+    }
 
-    if with_known_vuln.exists():
+    if with_known_vuln:
         return LinkageOutcome(
             rejection=Rejection(
                 reason=CVEDerivationClusterProposal.RejectionReason.KNOWN_VULNERABILITY,
             ),
-            derivations=with_known_vuln,
+            provenance=with_known_vuln,
         )
 
-    return LinkageOutcome(derivations=candidates.derivations)
+    return LinkageOutcome(provenance=provenance)
 
 
 def build_derivation_links(
     proposal: CVEDerivationClusterProposal,
-    derivations: models.QuerySet,
+    provenance: dict[NixDerivation, ProvenanceFlags],
 ) -> list[DerivationClusterProposalLink]:
     return [
         DerivationClusterProposalLink(
             proposal=proposal,
             derivation=drv,
-            provenance_flags=ProvenanceFlags(
-                getattr(drv, "package_match", 0)
-                | getattr(drv, "product_match", 0)
-                | getattr(drv, "cpe_match", 0)
-            ),
+            provenance_flags=flags,
         )
-        for drv in derivations
+        for drv, flags in provenance.items()
     ]
 
 
 def build_package_links(
     proposal: CVEDerivationClusterProposal,
-    derivations: models.QuerySet,
+    provenance: dict[NixDerivation, ProvenanceFlags],
 ) -> list[PackageClusterProposalLink]:
-    package_flags: dict[int, int] = {}
-    for drv in derivations:
-        pkg_id = drv.package_link.package_id
-        flags = (
-            getattr(drv, "package_match", 0)
-            | getattr(drv, "product_match", 0)
-            | getattr(drv, "cpe_match", 0)
+    package_ids = dict(
+        PackageDerivation.objects.filter(derivation__in=provenance).values_list(
+            "derivation_id", "package_id"
         )
+    )
+    package_flags: dict[int, int] = {}
+    for drv, flags in provenance.items():
+        pkg_id = package_ids[drv.pk]
         package_flags[pkg_id] = package_flags.get(pkg_id, 0) | flags
 
     return [
@@ -186,17 +193,20 @@ def build_package_links(
 
 def build_links(
     proposal: CVEDerivationClusterProposal,
-    derivations: models.QuerySet,
+    provenance: dict[NixDerivation, ProvenanceFlags],
 ) -> None:
     # Force-cluster just this batch to avoid race condition with bulk clustering not having caught these derivations yet.
     # Most of the time this should be a cheap noop since bulk clustering is doing most of the work.
     # By construction we get the latest derivations here, so update packages.
-    cluster_packages(derivations, update_packages=True)
+    cluster_packages(
+        NixDerivation.objects.filter(pk__in=[drv.pk for drv in provenance]),
+        update_packages=True,
+    )
 
-    drv_links = build_derivation_links(proposal, derivations)
+    drv_links = build_derivation_links(proposal, provenance)
     DerivationClusterProposalLink.objects.bulk_create(drv_links)
 
-    pkg_links = build_package_links(proposal, derivations)
+    pkg_links = build_package_links(proposal, provenance)
     PackageClusterProposalLink.objects.bulk_create(pkg_links)
 
     logger.info(
@@ -406,8 +416,8 @@ def build_new_links(container: Container) -> bool:
             algorithm_version=CVEDerivationClusterProposal.CURRENT_ALGORITHM_VERSION,
         )
 
-        if outcome.derivations is not None:
-            build_links(proposal, outcome.derivations)
+        if outcome.provenance:
+            build_links(proposal, outcome.provenance)
 
     return True
 
@@ -455,8 +465,8 @@ def refresh_suggestion_derivation_links(
         DerivationClusterProposalLink.objects.filter(proposal=suggestion).delete()
         PackageClusterProposalLink.objects.filter(proposal=suggestion).delete()
 
-        if outcome.derivations is not None:
-            build_links(suggestion, outcome.derivations)
+        if outcome.provenance:
+            build_links(suggestion, outcome.provenance)
         # Added packages follow the latest evaluations too, even if the suggestion was just rejected.
         if added := suggestion.added_package_attributes():
             linked = suggestion.link_added_packages(added)
@@ -480,7 +490,7 @@ def refresh_suggestion_derivation_links(
         suggestion.pk,
         outcome.rejection.reason if outcome.rejection else None,
         too_many is not None,
-        outcome.derivations.count() if outcome.derivations is not None else 0,
+        len(outcome.provenance),
     )
 
 
