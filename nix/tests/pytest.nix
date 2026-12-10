@@ -24,7 +24,7 @@ lib.genAttrs
     module-name:
     runCommand "nix-security-tracker-tests-${module-name}"
       {
-        nativeBuildInputs = [ python ];
+        nativeBuildInputs = [ python ] ++ package.passthru.nativeCheckInputs;
         inherit (package.passthru) PLAYWRIGHT_BROWSERS_PATH;
         # Chromium crashes without fonts
         FONTCONFIG_FILE = makeFontsConf { fontDirectories = [ dejavu_fonts ]; };

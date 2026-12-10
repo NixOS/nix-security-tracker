@@ -48,6 +48,7 @@
   pytest-mock,
   pytest-socket,
   responses,
+  zstd,
 }:
 let
   pyprojectToml = with builtins; fromTOML (readFile ../src/pyproject.toml);
@@ -104,6 +105,7 @@ buildPythonPackage (finalAttrs: {
     pytest-mock
     pytest-socket
     responses
+    zstd
   ];
 
   pythonImportsCheck = [
