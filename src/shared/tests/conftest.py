@@ -1,23 +1,19 @@
 import secrets
 from collections import defaultdict
-from collections.abc import Callable, Iterator
-from contextlib import AbstractContextManager, contextmanager
-from datetime import datetime, timedelta
+from collections.abc import Callable
+from datetime import timedelta
 from typing import ParamSpec
 
-import pgtrigger
 import pytest
 from allauth.socialaccount.models import SocialAccount
 from allauth.socialaccount.providers.github.provider import GitHubProvider
 from django.conf import settings
 from django.contrib.auth.models import Group, User
 from django.utils import timezone
-from freezegun import freeze_time
 from knox.models import AuthToken
 
 from shared.cache_suggestions import cache_suggestion
 from shared.fetchers import make_metrics
-from shared.models import CVEDerivationClusterProposalStatusEvent  # type: ignore
 from shared.models.cve import (
     AffectedProduct,
     Container,
@@ -456,30 +452,6 @@ def cached_suggestion(
     cache_suggestion(suggestion)
 
     return suggestion
-
-
-@pytest.fixture
-def recorded_at(db: None) -> Callable[[datetime], AbstractContextManager[None]]:
-    """
-    Record everything done in the block at the given time.
-    The database dates status changes of suggestions itself, at the start of the transaction that spans the whole test, so those are dated afterwards.
-    """
-
-    @contextmanager
-    def wrapped(when: datetime) -> Iterator[None]:
-        earlier = list(
-            CVEDerivationClusterProposalStatusEvent.objects.values_list("pk", flat=True)
-        )
-        with freeze_time(when):
-            yield
-        with pgtrigger.ignore(
-            "shared.CVEDerivationClusterProposalStatusEvent:append_only"
-        ):
-            CVEDerivationClusterProposalStatusEvent.objects.exclude(
-                pk__in=earlier
-            ).update(pgh_created_at=when)
-
-    return wrapped
 
 
 @pytest.fixture

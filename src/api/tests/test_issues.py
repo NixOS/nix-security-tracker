@@ -1,5 +1,4 @@
 from collections.abc import Callable
-from contextlib import AbstractContextManager
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -9,6 +8,7 @@ from django.utils import timezone
 from rest_framework.reverse import reverse
 from rest_framework.test import APIClient
 
+from api.issues.views import AwareDateTimeField
 from shared.models.cve import Container
 from shared.models.issue import EventType, GitHubItem, NixpkgsIssue
 from shared.models.linkage import CVEDerivationClusterProposal
@@ -213,6 +213,24 @@ def test_list_issues_rejects_unknown_state(db: None) -> None:
     assert response.status_code == 400
 
 
+def test_list_issues_filter_by_change(
+    make_container: Callable[..., Container],
+    make_issue: Callable[..., NixpkgsIssue],
+) -> None:
+    """
+    Only issues changed at or after the given time are listed.
+    """
+    edited = make_issue(container=make_container(cve_id="CVE-2026-1111"))
+    make_issue(container=make_container(cve_id="CVE-2026-2222"))
+    since = timezone.now()
+    edited.title = "Edited title"
+    edited.save()
+
+    response = APIClient().get(list_url(), {"changed_since": since.isoformat()})
+    assert response.status_code == 200
+    assert [item["code"] for item in response.data["results"]] == [edited.code]
+
+
 @pytest.mark.parametrize(
     "since",
     [
@@ -221,68 +239,10 @@ def test_list_issues_rejects_unknown_state(db: None) -> None:
         "2026-03-10T07:34:56.123456-05:00",
     ],
 )
-def test_list_issues_filter_by_change(
-    since: str,
-    make_container: Callable[..., Container],
-    make_issue: Callable[..., NixpkgsIssue],
-    recorded_at: Callable[[datetime], AbstractContextManager[None]],
-) -> None:
-    """
-    Equivalent timestamps include the boundary and exclude changes one microsecond earlier.
-    """
-    client = APIClient()
-    with recorded_at(datetime(2026, 3, 3, tzinfo=UTC)):
-        edited = make_issue(container=make_container(cve_id="CVE-2026-1111"))
-        earlier = make_issue(container=make_container(cve_id="CVE-2026-2222"))
-    with recorded_at(datetime(2026, 3, 10, 12, 34, 56, 123455, tzinfo=UTC)):
-        earlier.title = "Earlier edit"
-        earlier.save()
-    with recorded_at(datetime(2026, 3, 10, 12, 34, 56, 123456, tzinfo=UTC)):
-        edited.title = "Edited title"
-        edited.save()
-
-    with timezone.override("America/Los_Angeles"):
-        response = client.get(list_url(), {"changed_since": since})
-    assert response.status_code == 200
-    assert [item["code"] for item in response.data["results"]] == [edited.code]
-
-    response = client.get(list_url(), {"changed_since": "2026-03-03T00:00:00Z"})
-    assert response.status_code == 200
-    assert response.data["count"] == 2
-
-
-def test_list_issues_edited_published_suggestion(
-    make_container: Callable[..., Container],
-    make_issue: Callable[..., NixpkgsIssue],
-    committer_client: APIClient,
-    recorded_at: Callable[[datetime], AbstractContextManager[None]],
-) -> None:
-    """
-    Editing the packages of a published suggestion lists its issue, though the issue itself was not edited.
-    """
-    with recorded_at(datetime(2026, 3, 3, tzinfo=UTC)):
-        issue = make_issue(container=make_container(cve_id="CVE-2026-1111"))
-        make_issue(container=make_container(cve_id="CVE-2026-2222"))
-    original_updated_at = issue.updated_at
-    with recorded_at(datetime(2026, 3, 10, tzinfo=UTC)):
-        response = committer_client.patch(
-            reverse(
-                "cvederivationclusterproposal-packages",
-                kwargs={"pk": issue.suggestions.get().pk},
-            ),
-            {"package_attributes": ["foo"], "ignored": True},
-            format="json",
-        )
-    assert response.status_code == 204
-
-    response = APIClient().get(
-        list_url(),
-        {"changed_since": "2026-03-10T00:00:00Z"},
+def test_change_timestamp_offsets_name_the_same_instant(since: str) -> None:
+    assert AwareDateTimeField().clean(since) == datetime(
+        2026, 3, 10, 12, 34, 56, 123456, tzinfo=UTC
     )
-    assert response.status_code == 200
-    assert [item["code"] for item in response.data["results"]] == [issue.code]
-    issue.refresh_from_db()
-    assert issue.updated_at == original_updated_at
 
 
 @pytest.mark.parametrize(

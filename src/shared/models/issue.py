@@ -127,9 +127,6 @@ class NixpkgsIssueQuerySet(models.QuerySet):
         return self.exclude(pk__in=self.closed())
 
     def changed_since(self, since: datetime) -> "NixpkgsIssueQuerySet":
-        """
-        Issues edited, with activity log entries of their suggestions, or with GitHub events recorded at or after the given instant.
-        """
         # Imported here, since at the top they would be re-exported through the models package, where the type checker cannot resolve them.
         from shared.models import (
             CVEDerivationClusterProposalStatusEvent,  # type: ignore
