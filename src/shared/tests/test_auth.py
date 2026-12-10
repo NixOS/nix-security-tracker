@@ -15,9 +15,7 @@ from shared.models.nix_evaluation import NixChannel, NixpkgsBranch
     [
         (settings.TRACKING_BRANCH, True, True),
         (settings.TRACKING_BRANCH, False, False),
-        pytest.param(
-            "release-26.05", True, False, marks=pytest.mark.xfail(strict=True)
-        ),
+        ("release-26.05", True, False),
     ],
 )
 def test_ismaintainer_respects_channel_tip(
