@@ -239,10 +239,20 @@ def rematch(original: CVEDerivationClusterProposal) -> LinkageOutcome:
     """
     Re-run the matcher on the CVE container from a curated training match.
     """
-    container = pick_first_container(original)
-    if container is None:
-        return LinkageOutcome()
-    return resolve_linkage_candidates([container])[container]
+    return rematch_batch([original])[original]
+
+
+def rematch_batch(
+    originals: Iterable[CVEDerivationClusterProposal],
+) -> dict[CVEDerivationClusterProposal, LinkageOutcome]:
+    containers = {original: pick_first_container(original) for original in originals}
+    outcomes = resolve_linkage_candidates(
+        [container for container in containers.values() if container is not None]
+    )
+    return {
+        original: outcomes[container] if container is not None else LinkageOutcome()
+        for original, container in containers.items()
+    }
 
 
 def score_proposal(
