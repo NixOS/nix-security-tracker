@@ -290,6 +290,10 @@ class SuggestionSerializer(serializers.Serializer):
     )
     comment = serializers.CharField(allow_null=True, required=False)
     in_issue_draft = serializers.BooleanField()
+    too_many_matches = serializers.BooleanField(
+        read_only=True,
+        help_text="The matcher found too many packages to link them, so they have to be added by hand.",
+    )
     issue_code = serializers.CharField(
         source="nixpkgs_issue.code", allow_null=True, required=False
     )

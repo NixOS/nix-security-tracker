@@ -358,27 +358,48 @@ def test_export_import_manually_added_package(
     assert serializers.CVEDerivationClusterProposal(imported).data == record
 
 
-def test_schema_version_1_accepted(
+@pytest.mark.parametrize("schema_version", [1, 2])
+def test_older_schema_versions_rejected(
     make_container: Callable[..., Container],
-    make_drv: Callable[..., NixDerivation],
+    schema_version: int,
 ) -> None:
-    """Version 1 only lacks manually added packages."""
+    """Records from before too many matches stopped rejecting a proposal have to be fetched again."""
     container = make_container(cve_id="CVE-2026-4444", package_name="foo")
     proposal = CVEDerivationClusterProposal.objects.create(
         cve=container.cve,
         status=CVEDerivationClusterProposal.Status.ACCEPTED,
         algorithm_version=1,
     )
-    DerivationClusterProposalLink.objects.create(
-        proposal=proposal,
-        derivation=make_drv(pname="foo", attribute="foo"),
-        provenance_flags=int(ProvenanceFlags.PACKAGE_NAME_MATCH),
-    )
     record = dict(serializers.CVEDerivationClusterProposal(proposal).data)
-    record["schema_version"] = 1
+    record["schema_version"] = schema_version
 
     serializer = serializers.CVEDerivationClusterProposal(data=record)
+    assert not serializer.is_valid()
+    assert "schema_version" in serializer.errors
+
+
+def test_too_many_matches_roundtrip(
+    make_container: Callable[..., Container],
+) -> None:
+    container = make_container(cve_id="CVE-2026-4545", package_name="foo")
+    proposal = CVEDerivationClusterProposal.objects.create(
+        cve=container.cve,
+        status=CVEDerivationClusterProposal.Status.ACCEPTED,
+        too_many_matches_count=1234,
+        too_many_matches_limit=100,
+        algorithm_version=1,
+    )
+    record = dict(serializers.CVEDerivationClusterProposal(proposal).data)
+    assert record["too_many_matches_count"] == 1234
+    assert record["too_many_matches_limit"] == 100
+
+    proposal.delete()
+    serializer = serializers.CVEDerivationClusterProposal(data=record)
     assert serializer.is_valid(), serializer.errors
+    imported = serializer.save()
+    assert imported.too_many_matches
+    assert imported.too_many_matches_count == 1234
+    assert imported.too_many_matches_limit == 100
 
 
 def test_ensure_benchmark_evaluation_idempotency(db: None) -> None:

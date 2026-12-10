@@ -379,10 +379,14 @@ def make_suggestion(
         age: timedelta = timedelta(0),
         algorithm_version: int | None = None,
         packages: dict[NixDerivation, Package] = {},
+        too_many_matches_count: int | None = None,
+        too_many_matches_limit: int | None = None,
     ) -> CVEDerivationClusterProposal:
         suggestion = CVEDerivationClusterProposal.objects.create(
             status=status,
             rejection_reason=rejection_reason,
+            too_many_matches_count=too_many_matches_count,
+            too_many_matches_limit=too_many_matches_limit,
             in_issue_draft=in_issue_draft,
             cve=container.cve,
             comment=comment,

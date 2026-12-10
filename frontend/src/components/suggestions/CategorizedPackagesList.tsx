@@ -11,6 +11,8 @@ type Props = {
   /** Packages added by hand that are in no tracked channel. */
   unavailable: readonly string[];
   groups: readonly PackageGroup[];
+  /** The matcher found too many packages to list them. */
+  tooManyMatches: boolean;
   editable: boolean;
 };
 
@@ -19,6 +21,7 @@ export function CategorizedPackagesList({
   packages,
   unavailable,
   groups,
+  tooManyMatches,
   editable,
 }: Props) {
   const rows = packageSlotRows(packages, unavailable, groups);
@@ -28,6 +31,13 @@ export function CategorizedPackagesList({
       label={<SuggestionSectionHeading section="packages" />}
       testId={`suggestion-${suggestionId}-packages`}
       dividers
+      header={
+        tooManyMatches && (
+          <p>
+            Too many packages matched this CVE to list them. Add the affected packages manually.
+          </p>
+        )
+      }
       ignoredCount={ignoredRows(rows.flatMap((row) => row.item.attributes)).length}
       renderRow={({ item }, showIgnored) => (
         <Package

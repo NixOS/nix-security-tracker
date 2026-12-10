@@ -53,8 +53,8 @@ def _sample_api_record(cve_id: str = "CVE-2026-9001") -> dict[str, Any]:
         "status": "accepted",
         "rejection_reason": None,
         "comment": None,
-        "rejection_match_count": None,
-        "rejection_max_matches_limit": None,
+        "too_many_matches_count": None,
+        "too_many_matches_limit": None,
         "algorithm_version": 1,
         "derivationclusterproposallink_set": [
             {

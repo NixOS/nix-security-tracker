@@ -199,7 +199,7 @@ class Settings(BaseSettings):
         )
         MAX_MATCHES: int = Field(
             description="""
-            CVEs matching more than this number of derivations are auto-rejected without derivations.
+            CVEs matching more than this number of derivations get an untriaged suggestion without derivations. Triagers add by hand.
             """,
             default=1_000,
         )

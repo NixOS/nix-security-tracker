@@ -22,9 +22,9 @@ from shared.evaluation import DerivationKey, derivation_as_key
 from shared.package_clustering import cluster_packages
 
 # 2: Links of manually added packages, with the `MANUAL` provenance flag.
-SCHEMA_VERSION = 2
-# Version 1 differs only by not having manually added packages.
-COMPATIBLE_SCHEMA_VERSIONS = {1, 2}
+# 3: Match count and limit renamed after too many matches, which no longer reject a proposal.
+SCHEMA_VERSION = 3
+COMPATIBLE_SCHEMA_VERSIONS = {3}
 
 # Synthetic release branch used when materializing a local benchmark corpus
 BENCHMARK_RELEASE_BRANCH = "benchmark-master"
@@ -216,8 +216,8 @@ class CVEDerivationClusterProposal(serializers.ModelSerializer):
             "status",
             "rejection_reason",
             "comment",
-            "rejection_match_count",
-            "rejection_max_matches_limit",
+            "too_many_matches_count",
+            "too_many_matches_limit",
             "algorithm_version",
             "derivationclusterproposallink_set",
             "package_overlays",
@@ -313,8 +313,8 @@ class CVEDerivationClusterProposal(serializers.ModelSerializer):
             "status": instance.status,
             "rejection_reason": instance.rejection_reason,
             "comment": instance.comment,
-            "rejection_match_count": instance.rejection_match_count,
-            "rejection_max_matches_limit": instance.rejection_max_matches_limit,
+            "too_many_matches_count": instance.too_many_matches_count,
+            "too_many_matches_limit": instance.too_many_matches_limit,
             "algorithm_version": instance.algorithm_version,
             "derivationclusterproposallink_set": links,
             "package_overlays": overlays,
@@ -413,10 +413,8 @@ class CVEDerivationClusterProposal(serializers.ModelSerializer):
             status=validated_data["status"],
             rejection_reason=validated_data.get("rejection_reason"),
             comment=validated_data.get("comment"),
-            rejection_match_count=validated_data.get("rejection_match_count"),
-            rejection_max_matches_limit=validated_data.get(
-                "rejection_max_matches_limit"
-            ),
+            too_many_matches_count=validated_data.get("too_many_matches_count"),
+            too_many_matches_limit=validated_data.get("too_many_matches_limit"),
             algorithm_version=validated_data["algorithm_version"],
         )
 
