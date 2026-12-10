@@ -449,11 +449,13 @@ class CVEDerivationClusterProposal(serializers.ModelSerializer):
             for derivation, flags in flags_by_derivation.items()
         )
 
-        for overlay in overlays_data:
-            models.PackageOverlay.objects.create(
+        models.PackageOverlay.objects.bulk_create(
+            models.PackageOverlay(
                 suggestion=proposal,
                 package_attribute=overlay["package_attribute"],
                 type=overlay["type"],
             )
+            for overlay in overlays_data
+        )
 
         return proposal
