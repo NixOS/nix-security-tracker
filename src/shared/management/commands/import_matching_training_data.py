@@ -71,6 +71,7 @@ class Command(BaseCommand):
         # cache/linkage notifications for every synthetic proposal.
         with pgtrigger.ignore():
             evaluation = ensure_benchmark_evaluation()
+            organization = mtd.ensure_training_organization()
             for page_path in pages:
                 page_records = _load_records(page_path)
                 for raw in page_records:
@@ -86,7 +87,9 @@ class Command(BaseCommand):
                     try:
                         serializer = mtd.CVEDerivationClusterProposal(data=raw)
                         serializer.is_valid(raise_exception=True)
-                        serializer.save(evaluation=evaluation)
+                        serializer.save(
+                            evaluation=evaluation, organization=organization
+                        )
                     except Exception as exc:
                         raise CommandError(
                             f"Failed importing {cve_id} from {page_path.name}"
