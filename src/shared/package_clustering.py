@@ -9,7 +9,6 @@ from django.contrib.postgres.search import TrigramWordSimilarity
 from django.db import transaction
 from django.db.models import (
     Case,
-    Exists,
     F,
     OuterRef,
     Prefetch,
@@ -24,6 +23,7 @@ from django.db.models.functions import Greatest, Length
 from shared.models.nix_evaluation import (
     NixDerivation,
     NixDerivationMeta,
+    NixEvaluation,
     parse_drv_name,
 )
 from shared.models.package import Package, PackageAttrpath, PackageDerivation
@@ -50,7 +50,6 @@ class ClusterResult:
 
 def cluster_packages(
     derivations: QuerySet[NixDerivation],
-    update_packages: bool = False,
     batch_size: int = settings.PACKAGE_CLUSTERING_BATCH_SIZE,
 ) -> ClusterResult:
     """
@@ -60,11 +59,7 @@ def cluster_packages(
     """
     result = ClusterResult()
     while True:
-        batch = _cluster_batch(
-            derivations,
-            update_packages=update_packages,
-            batch_size=batch_size,
-        )
+        batch = _cluster_batch(derivations, batch_size=batch_size)
         if not batch.packages_updated and not batch.packages_created:
             break
         logger.debug(
@@ -80,7 +75,6 @@ def cluster_packages(
 def _cluster_batch(
     derivations: QuerySet[NixDerivation],
     batch_size: int,
-    update_packages: bool,
 ) -> ClusterResult:
     """
     For each derivation-path group:
@@ -96,9 +90,9 @@ def _cluster_batch(
     3. Register any new attrpaths for the resolved package.
 
     Newly created packages inherit `homepage` and `description` from the derivation that brought them in.
-    For existing packages, `name`, `homepage` and `description` are overwritten only when `update_packages`.
+    For existing packages, `name`, `homepage` and `description` are overwritten only from derivations of the latest completed evaluation on the tracking branch.
     `name` is then only replaced by a shorter pname, so a package keeps the shortest name of its derivations.
-    Maintainers are replaced by those of the package's derivations on the tracking branch, if the batch has any, since that's the source of truth for maintainers.
+    Maintainers are replaced by those of the package's derivations of the latest completed evaluation on the tracking branch, if the batch has any, since that's the source of truth for maintainers.
     After assignment, `homepage` and `description` are nulled on the clustered derivations since the deduplicated values now live on the package.
     """
     with transaction.atomic():
@@ -124,14 +118,6 @@ def _cluster_batch(
         drvs: list[dict] = list(
             NixDerivation.objects.filter(pk__in=batch_pks, package_link__isnull=True)
             .select_for_update(skip_locked=True, of=("self",))
-            .annotate(
-                on_tracking_branch=Exists(
-                    NixDerivation.objects.filter(
-                        pk=OuterRef("pk"),
-                        parent_evaluation__on_branches__name=settings.TRACKING_BRANCH,
-                    )
-                )
-            )
             .values_list(
                 "pk",
                 "attribute",
@@ -140,7 +126,7 @@ def _cluster_batch(
                 "metadata_id",
                 "metadata__homepage",
                 "metadata__description",
-                "on_tracking_branch",
+                "parent_evaluation_id",
                 named=True,
             )
             .order_by("derivation_path")
@@ -149,7 +135,7 @@ def _cluster_batch(
         # NOTE(@fricklerhandwerk): Extracted query into procedure to instrument testing against race conditions.
         attrpath_to_pkg = package_from_attrs(drvs)
 
-        # Metadata of the derivations on the tracking branch, per package, to take maintainers from.
+        # Metadata of the derivations of the latest evaluation on the tracking branch, per package, to take maintainers from.
         maintainer_sources: dict[int, set[int]] = defaultdict(set)
 
         new_links: list[PackageDerivation] = []
@@ -162,11 +148,20 @@ def _cluster_batch(
         to_update: dict[int, tuple[str, str | None, str | None]] = {}
         done: list[int] = []
 
+        latest_tracking_evaluation = dict(
+            NixEvaluation.objects.latest_completed_per_branch().values_list(
+                "on_branches__name", "pk"
+            )
+        ).get(settings.TRACKING_BRANCH)
+
         for _, group_iter in groupby(drvs, key=lambda drv: drv.derivation_path):
             group = list(group_iter)
             # Any drv in the group is representative for name/homepage/description
             # since all drvs in a group share the same derivation_path.
             first = group[0]
+            update_package = any(
+                drv.parent_evaluation_id == latest_tracking_evaluation for drv in group
+            )
 
             pkg = next(
                 (
@@ -200,13 +195,13 @@ def _cluster_batch(
                             name=pname, homepage=homepage, description=description
                         )
                         created.add(existing.pk)
-                    elif update_packages:
+                    elif update_package:
                         _update_with_shortest_name(
                             to_update, existing.pk, (pname, homepage, description)
                         )
                     seen[key] = existing
                 pkg = seen[key]
-            elif update_packages:
+            elif update_package:
                 _update_with_shortest_name(
                     to_update, pkg.pk, (pname, homepage, description)
                 )
@@ -221,7 +216,7 @@ def _cluster_batch(
                     )
                 new_links.append(PackageDerivation(derivation_id=drv.pk, package=pkg))
                 done.append(drv.metadata_id)
-                if drv.on_tracking_branch:
+                if drv.parent_evaluation_id == latest_tracking_evaluation:
                     maintainer_sources[pkg.pk].add(drv.metadata_id)
 
         PackageAttrpath.objects.bulk_create(new_attrpaths, ignore_conflicts=True)

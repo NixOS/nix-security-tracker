@@ -28,8 +28,7 @@ def cluster_after_evaluation(old: NixEvaluation, new: NixEvaluation) -> None:
     if new.state == NixEvaluation.EvaluationState.COMPLETED:
         logger.info("Clustering derivations from evaluation %s", new)
         result = cluster_packages(
-            NixDerivation.objects.filter(parent_evaluation_id=new.pk),
-            update_packages=new.is_on_tracking_branch,
+            NixDerivation.objects.filter(parent_evaluation_id=new.pk)
         )
         logger.info(
             f"Done. Clustered {result.derivations_processed} derivations: "

@@ -1,6 +1,7 @@
 import threading
 import time
 from collections.abc import Callable
+from datetime import timedelta
 from io import StringIO
 from typing import Any
 from unittest import mock
@@ -158,7 +159,7 @@ def test_attrpath_match_takes_precedence_over_pname(
     existing = make_package(name="foo", homepage="https://foo.com", attrpath="foo")
     drv = make_drv(pname="python-foo", attribute="foo", homepage="https://foo.com")
 
-    cluster_packages(NixDerivation.objects.filter(pk=drv.pk), update_packages=True)
+    cluster_packages(NixDerivation.objects.filter(pk=drv.pk))
 
     assert PackageDerivation.objects.get(derivation=drv).package == existing
     existing.refresh_from_db()
@@ -167,7 +168,7 @@ def test_attrpath_match_takes_precedence_over_pname(
     assert PackageAttrpath.objects.count() == 1
 
 
-def test_update_packages_takes_shortest_pname(
+def test_update_takes_shortest_pname(
     make_drv: Callable[..., NixDerivation],
     make_package: Callable[..., Package],
 ) -> None:
@@ -183,17 +184,14 @@ def test_update_packages_takes_shortest_pname(
         make_drv(pname="foo", attribute="foo", homepage="https://foo.com"),
     ]
 
-    cluster_packages(
-        NixDerivation.objects.filter(pk__in=[drv.pk for drv in drvs]),
-        update_packages=True,
-    )
+    cluster_packages(NixDerivation.objects.filter(pk__in=[drv.pk for drv in drvs]))
 
     existing.refresh_from_db()
     assert existing.name == "foo"
     assert Package.objects.count() == 1
 
 
-def test_update_packages_keeps_shorter_current_name(
+def test_update_keeps_shorter_current_name(
     make_drv: Callable[..., NixDerivation],
     make_package: Callable[..., Package],
 ) -> None:
@@ -208,7 +206,7 @@ def test_update_packages_keeps_shorter_current_name(
         pname="python3-foo", attribute="python3.foo", homepage="https://foo.com"
     )
 
-    cluster_packages(NixDerivation.objects.filter(pk=drv.pk), update_packages=True)
+    cluster_packages(NixDerivation.objects.filter(pk=drv.pk))
 
     existing.refresh_from_db()
     assert existing.name == "foo"
@@ -263,12 +261,12 @@ def test_already_matched_skipped(
     assert Package.objects.count() == 1
 
 
-def test_update_packages_overwrites_existing(
+def test_latest_tracking_evaluation_overwrites_existing(
     drv: NixDerivation,
     make_package: Callable[..., Package],
 ) -> None:
     """
-    Test with `update_packages=True`, an existing matched package has its `homepage` and `description` overwritten from the derivation's metadata.
+    An existing matched package has its `homepage` and `description` overwritten from the metadata of a derivation of the latest evaluation on the tracking branch.
     """
     assert drv.metadata
     pkg = make_package(drv, homepage="https://old.example.com", description="stale")
@@ -276,27 +274,29 @@ def test_update_packages_overwrites_existing(
     new_homepage = drv.metadata.homepage
     new_description = drv.metadata.description
 
-    cluster_packages(NixDerivation.objects.filter(pk=drv.pk), update_packages=True)
+    cluster_packages(NixDerivation.objects.filter(pk=drv.pk))
 
     pkg.refresh_from_db()
     assert pkg.homepage == new_homepage
     assert pkg.description == new_description
 
 
-def test_update_packages_false_preserves_existing(
-    drv: NixDerivation,
-    make_package: Callable[..., Package],
+def test_metadata_from_latest_evaluation(
+    make_evaluation: Callable[..., NixEvaluation],
+    make_drv: Callable[..., NixDerivation],
 ) -> None:
     """
-    By default, an existing matched package retains its original `homepage` and `description`.
+    Package metadata comes from the latest evaluation on the tracking branch, even when an older one is clustered after it.
     """
-    pkg = make_package(drv, homepage="https://old.example.com", description="stale")
+    older = make_evaluation(age=timedelta(days=1))
+    newer = make_evaluation()
+    make_drv(evaluation=older, description="From the older evaluation")
+    latest = make_drv(evaluation=newer, description="From the newer evaluation")
 
-    cluster_packages(NixDerivation.objects.filter(pk=drv.pk))
+    cluster_packages(NixDerivation.objects.filter(parent_evaluation=newer))
+    cluster_packages(NixDerivation.objects.filter(parent_evaluation=older))
 
-    pkg.refresh_from_db()
-    assert pkg.homepage == "https://old.example.com"
-    assert pkg.description == "stale"
+    assert latest.package_link.package.description == "From the newer evaluation"
 
 
 def test_leading_no_metadata_does_not_stall_batch(
@@ -381,7 +381,7 @@ def test_listener_clusters_on_completed(
 ) -> None:
     """
     Test when an evaluation transitions to COMPLETED, the listener clusters all
-    its derivations. Rolling channel pass update_packages=True.
+    its derivations.
     """
     channel = make_channel(channel_branch=settings.TRACKING_BRANCH)
     evaluation = make_evaluation(channel=channel)
@@ -413,25 +413,6 @@ def test_backfill_clusters_derivations(
     call_command("backfill_package_clustering", stdout=StringIO())
 
     assert PackageDerivation.objects.filter(derivation=drv).exists()
-
-
-def test_backfill_preserves_package_metadata(
-    drv: NixDerivation,
-    make_package: Callable[..., Package],
-) -> None:
-    """
-    The backfill never updates existing package metadata regardless of channel type —
-    that is the listener's responsibility. update_packages=False is always used.
-    """
-    pkg = make_package(
-        drv, homepage="https://keep.example.com", description="keep this"
-    )
-
-    call_command("backfill_package_clustering", stdout=StringIO())
-
-    pkg.refresh_from_db()
-    assert pkg.homepage == "https://keep.example.com"
-    assert pkg.description == "keep this"
 
 
 @pytest.mark.django_db(transaction=True)
@@ -613,10 +594,7 @@ def test_homepage_change_within_batch(
     drv_new.derivation_path = "custom"
     drv_new.save()
 
-    cluster_packages(
-        NixDerivation.objects.filter(pk__in=[drv_old.pk, drv_new.pk]),
-        update_packages=False,
-    )
+    cluster_packages(NixDerivation.objects.filter(pk__in=[drv_old.pk, drv_new.pk]))
 
     assert Package.objects.count() == 2
 
@@ -629,10 +607,7 @@ def test_homepage_change_within_batch(
         homepage=homepage_bar,
     )
 
-    cluster_packages(
-        NixDerivation.objects.filter(pk=drv_next.pk),
-        update_packages=True,
-    )
+    cluster_packages(NixDerivation.objects.filter(pk=drv_next.pk))
 
     assert Package.objects.count() == 2
     pkg = PackageDerivation.objects.get(derivation=drv_next).package
@@ -693,6 +668,27 @@ def test_maintainers_only_from_tracking_branch(
     drv = make_drv(evaluation=stable, version="4.0", maintainer=stable_maintainer)
     cluster_packages(NixDerivation.objects.filter(pk=drv.pk))
     assert list(package.maintainers.all()) == [new_maintainer]
+
+
+def test_maintainers_from_latest_evaluation(
+    make_evaluation: Callable[..., NixEvaluation],
+    make_drv: Callable[..., NixDerivation],
+    make_maintainer: Callable[..., NixMaintainer],
+) -> None:
+    """
+    Package maintainers come from the latest evaluation on the tracking branch, even when an older one is clustered after it.
+    """
+    older = make_evaluation(age=timedelta(days=1))
+    newer = make_evaluation()
+    old_maintainer = make_maintainer(github_id=1, github="old")
+    new_maintainer = make_maintainer(github_id=2, github="new")
+    make_drv(evaluation=older, maintainer=old_maintainer)
+    latest = make_drv(evaluation=newer, maintainer=new_maintainer)
+
+    cluster_packages(NixDerivation.objects.filter(parent_evaluation=newer))
+    cluster_packages(NixDerivation.objects.filter(parent_evaluation=older))
+
+    assert list(latest.package_link.package.maintainers.all()) == [new_maintainer]
 
 
 def test_backfill_package_maintainers(

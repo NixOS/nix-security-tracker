@@ -2,6 +2,7 @@ from collections.abc import Callable
 from datetime import timedelta
 
 import pytest
+from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.test import override_settings
 
@@ -110,6 +111,46 @@ def test_added_package_uses_latest_evaluation(
 
     package = cached_suggestion.cached.payload["packages"]["extra"]["package"]
     assert package["derivation_ids"] == [new.pk]
+
+
+def test_added_package_keeps_tracking_branch_metadata(
+    cached_suggestion: CVEDerivationClusterProposal,
+    make_branch: Callable[..., NixpkgsBranch],
+    make_channel: Callable[..., NixChannel],
+    make_evaluation: Callable[..., NixEvaluation],
+    make_drv: Callable[..., NixDerivation],
+) -> None:
+    """
+    Linking an added package leaves the metadata it got from the tracking branch alone, even when the latest evaluation of another branch is not clustered yet.
+    """
+    stable = make_evaluation(
+        channel=make_channel(
+            channel_branch="nixos-26.05-small",
+            release_branch=make_branch(name="release-26.05"),
+            state=NixChannel.ChannelState.STABLE,
+        )
+    )
+    rolling = make_evaluation(
+        channel=make_channel(channel_branch=settings.TRACKING_BRANCH)
+    )
+    tracked = make_drv(
+        pname="python3-extra",
+        attribute="extra",
+        evaluation=rolling,
+        description="From tracking branch",
+    )
+    cluster_packages(NixDerivation.objects.filter(pk=tracked.pk))
+    make_drv(
+        pname="extra",
+        evaluation=stable,
+        description="From stable branch",
+    )
+
+    cached_suggestion.link_added_packages({"extra"})
+
+    package = tracked.package_link.package
+    assert package.name == "python3-extra"
+    assert package.description == "From tracking branch"
 
 
 def test_add_package_not_in_latest_evaluation(

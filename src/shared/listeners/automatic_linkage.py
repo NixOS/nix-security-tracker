@@ -184,8 +184,7 @@ def build_links(
 ) -> None:
     # Force-cluster just this batch to avoid race condition with bulk clustering not having caught these derivations yet.
     # Most of the time this should be a cheap noop since bulk clustering is doing most of the work.
-    # By construction we get the latest derivations here, so update packages.
-    cluster_packages(derivations, update_packages=True)
+    cluster_packages(derivations)
 
     drv_links = build_derivation_links(proposal, derivations)
     DerivationClusterProposalLink.objects.bulk_create(drv_links)
