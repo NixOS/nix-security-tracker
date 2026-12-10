@@ -3,7 +3,7 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("shared", "0119_package_prefix_indexes"),
+        ("shared", "0121_affectedproduct_default_status_null"),
     ]
 
     operations = [
