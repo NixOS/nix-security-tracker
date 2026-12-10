@@ -145,3 +145,25 @@ def test_suggestion_retrieve_attribute_package_groups(
     assert groups
     attributes = [a for group in groups for a in group["attributes"]]
     assert sorted(attributes) == sorted(response.data["packages"])
+
+
+@pytest.mark.parametrize(
+    "too_many_matches_count, too_many_matches_limit, expected",
+    [(None, None, False), (1234, 100, True)],
+)
+def test_suggestion_retrieve_too_many_matches(
+    make_cached_suggestion: Callable[..., CVEDerivationClusterProposal],
+    url: Callable[[int], str],
+    too_many_matches_count: int | None,
+    too_many_matches_limit: int | None,
+    expected: bool,
+) -> None:
+    client = APIClient()
+    suggestion = make_cached_suggestion(
+        drvs={},
+        too_many_matches_count=too_many_matches_count,
+        too_many_matches_limit=too_many_matches_limit,
+    )
+    response = client.get(url(suggestion.pk))
+    assert response.status_code == 200
+    assert response.data["too_many_matches"] is expected
