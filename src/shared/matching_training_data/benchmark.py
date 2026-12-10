@@ -242,7 +242,7 @@ def rematch(original: CVEDerivationClusterProposal) -> LinkageOutcome:
     container = pick_first_container(original)
     if container is None:
         return LinkageOutcome()
-    return resolve_linkage_candidates(container)
+    return resolve_linkage_candidates([container])[container]
 
 
 def score_proposal(
