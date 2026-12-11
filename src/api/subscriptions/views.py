@@ -1,13 +1,14 @@
 from typing import Any
 
 from drf_spectacular.utils import extend_schema
-from rest_framework import serializers, status, viewsets
+from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
 
-from api.serializers import ErrorDetailSerializer
+import api.serializers
+from api.subscriptions import serializers
 from shared.models import PackageAttrpath
 from webview.models import Profile
 
@@ -15,28 +16,6 @@ from webview.models import Profile
 class SubscriptionsViewSet(viewsets.GenericViewSet):
     queryset = Profile.objects.none()  # Add collection resource here later
     permission_classes = [IsAuthenticated]
-
-    class AutoSubscribeSerializer(serializers.Serializer):
-        enabled = serializers.BooleanField()
-
-    class EmailNotificationsSerializer(serializers.Serializer):
-        enabled = serializers.BooleanField()
-
-    class PackageSubscriptionsSerializer(serializers.Serializer):
-        packages = serializers.ListField(
-            child=serializers.CharField(),
-            help_text="Package attribute names the user has manually subscribed to",
-        )
-
-    class PackageSubscriptionStatusSerializer(serializers.Serializer):
-        subscribed = serializers.BooleanField(
-            help_text="Whether the authenticated user is subscribed to this package",
-        )
-
-    class AddPackageSubscriptionSerializer(serializers.Serializer):
-        package_name = serializers.CharField(
-            help_text="Nixpkgs attribute name of the package to subscribe to (e.g. 'firefox', 'python311Packages.requests')",
-        )
 
     @extend_schema(
         methods=["GET"],
@@ -52,7 +31,7 @@ class SubscriptionsViewSet(viewsets.GenericViewSet):
         detail=False,
         methods=["GET", "PUT"],
         url_path="auto-subscribe-to-maintained-packages",
-        serializer_class=AutoSubscribeSerializer,
+        serializer_class=serializers.AutoSubscribe,
     )
     def auto_subscribe_to_maintained_packages(self, request: Request) -> Response:
         profile = request.user.profile
@@ -88,7 +67,7 @@ class SubscriptionsViewSet(viewsets.GenericViewSet):
         detail=False,
         methods=["GET", "PUT"],
         url_path="email-notifications",
-        serializer_class=EmailNotificationsSerializer,
+        serializer_class=serializers.EmailNotifications,
     )
     def email_notifications(self, request: Request) -> Response:
         profile = request.user.profile
@@ -112,20 +91,20 @@ class SubscriptionsViewSet(viewsets.GenericViewSet):
         methods=["GET"],
         operation_id="listPackageSubscriptions",
         description="List the package attribute names the authenticated user has manually subscribed to",
-        responses=PackageSubscriptionsSerializer,
+        responses=serializers.PackageSubscriptions,
     )
     @extend_schema(
         methods=["POST"],
         operation_id="addPackageSubscription",
         description="Subscribe to a package by Nix attribute name. Returns 400 if the package does not exist, 409 if already subscribed",
-        request=AddPackageSubscriptionSerializer,
-        responses=PackageSubscriptionsSerializer,
+        request=serializers.AddPackageSubscription,
+        responses=serializers.PackageSubscriptions,
     )
     @action(
         detail=False,
         methods=["GET", "POST"],
         url_path="packages",
-        serializer_class=PackageSubscriptionsSerializer,
+        serializer_class=serializers.PackageSubscriptions,
     )
     def packages(self, request: Request) -> Response:
         profile = request.user.profile
@@ -135,7 +114,7 @@ class SubscriptionsViewSet(viewsets.GenericViewSet):
             )
             return Response(serializer.data, status=status.HTTP_200_OK)
         elif request.method == "POST":
-            input_serializer = self.AddPackageSubscriptionSerializer(data=request.data)
+            input_serializer = serializers.AddPackageSubscription(data=request.data)
             input_serializer.is_valid(raise_exception=True)
             validated: dict[str, Any] = input_serializer.validated_data  # type: ignore[assignment]
             package_name = str(validated["package_name"]).strip()
@@ -167,21 +146,24 @@ class SubscriptionsViewSet(viewsets.GenericViewSet):
         operation_id="getPackageSubscription",
         description="Get the subscription status of the authenticated user for a specific package. Returns 404 if the package does not exist in nixpkgs.",
         responses={
-            200: PackageSubscriptionStatusSerializer,
-            404: ErrorDetailSerializer,
+            200: serializers.PackageSubscriptionStatus,
+            404: api.serializers.ErrorDetail,
         },
     )
     @extend_schema(
         methods=["DELETE"],
         operation_id="removePackageSubscription",
         description="Unsubscribe from a package by Nix attribute name. Returns 404 if not currently subscribed.",
-        responses={200: PackageSubscriptionsSerializer, 404: ErrorDetailSerializer},
+        responses={
+            200: serializers.PackageSubscriptions,
+            404: api.serializers.ErrorDetail,
+        },
     )
     @action(
         detail=False,
         methods=["GET", "DELETE"],
         url_path=r"packages/(?P<package_name>[^/]+)",
-        serializer_class=PackageSubscriptionsSerializer,
+        serializer_class=serializers.PackageSubscriptions,
     )
     def package(self, request: Request, package_name: str) -> Response:
         profile = request.user.profile
@@ -191,7 +173,7 @@ class SubscriptionsViewSet(viewsets.GenericViewSet):
                     {"detail": f"Package '{package_name}' does not exist."},
                     status=status.HTTP_404_NOT_FOUND,
                 )
-            serializer = self.PackageSubscriptionStatusSerializer(
+            serializer = serializers.PackageSubscriptionStatus(
                 {"subscribed": package_name in profile.package_subscriptions}
             )
             return Response(serializer.data, status=status.HTTP_200_OK)

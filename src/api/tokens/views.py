@@ -2,39 +2,21 @@ from django.conf import settings
 from django.utils import timezone
 from drf_spectacular.utils import extend_schema
 from knox.models import AuthToken
-from rest_framework import serializers, status
+from rest_framework import status
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from api.serializers import ErrorDetailSerializer
-
-
-class TokenInfoSerializer(serializers.Serializer):
-    created = serializers.DateTimeField()
-    expiry = serializers.DateTimeField()
-    ttl_days = serializers.IntegerField(
-        help_text="Number of days the token lifetime is extended by when using the extend endpoint."
-    )
-
-
-class NewTokenSerializer(serializers.Serializer):
-    created = serializers.DateTimeField()
-    expiry = serializers.DateTimeField()
-    token = serializers.CharField(
-        help_text="Raw token value. Shown once — store it immediately."
-    )
-    ttl_days = serializers.IntegerField(
-        help_text="Number of days the token lifetime is extended by when using the extend endpoint."
-    )
+import api.serializers
+from api.tokens import serializers
 
 
 class TokenManagementView(APIView):
     permission_classes = [IsAuthenticated]
     # Used by drf-spectacular for class-level introspection; individual methods
     # override this via @extend_schema.
-    serializer_class = TokenInfoSerializer
+    serializer_class = serializers.TokenInfo
 
     @extend_schema(
         operation_id="getToken",
@@ -43,7 +25,7 @@ class TokenManagementView(APIView):
             "Returns 204 with no body when no token exists yet."
         ),
         responses={
-            200: TokenInfoSerializer,
+            200: serializers.TokenInfo,
             204: None,
         },
     )
@@ -52,7 +34,7 @@ class TokenManagementView(APIView):
         token = AuthToken.objects.filter(user=request.user).first()
         if token is None:
             return Response(status=status.HTTP_204_NO_CONTENT)
-        serializer = TokenInfoSerializer(
+        serializer = serializers.TokenInfo(
             {"created": token.created, "expiry": token.expiry, "ttl_days": ttl.days}
         )
         return Response(serializer.data, status=status.HTTP_200_OK)
@@ -64,7 +46,7 @@ class TokenManagementView(APIView):
             "The raw token value is returned once and will not be retrievable again."
         ),
         request=None,
-        responses={201: NewTokenSerializer},
+        responses={201: serializers.NewToken},
     )
     def post(self, request: Request) -> Response:
         ttl = settings.REST_KNOX["TOKEN_TTL"]
@@ -72,7 +54,7 @@ class TokenManagementView(APIView):
         token_obj, raw = AuthToken.objects.create(  # type: ignore[misc]
             user=request.user, expiry=ttl
         )
-        serializer = NewTokenSerializer(
+        serializer = serializers.NewToken(
             {
                 "created": token_obj.created,
                 "expiry": token_obj.expiry,
@@ -101,8 +83,8 @@ class TokenManagementView(APIView):
         ),
         request=None,
         responses={
-            200: TokenInfoSerializer,
-            404: ErrorDetailSerializer,
+            200: serializers.TokenInfo,
+            404: api.serializers.ErrorDetail,
         },
     )
     def patch(self, request: Request) -> Response:
@@ -115,7 +97,7 @@ class TokenManagementView(APIView):
             )
         token.expiry = timezone.now() + ttl
         token.save(update_fields=["expiry"])
-        serializer = TokenInfoSerializer(
+        serializer = serializers.TokenInfo(
             {"created": token.created, "expiry": token.expiry, "ttl_days": ttl.days}
         )
         return Response(serializer.data, status=status.HTTP_200_OK)
