@@ -9,7 +9,6 @@ import { useState } from "preact/hooks";
 import type { PackageGroup, SuggestionPackageBranches } from "@/api/generated/models";
 import { Collapsible } from "@/components/ui/Collapsible";
 import { ExternalLink } from "@/components/ui/ExternalLink";
-import { useDeletePackageMutation, usePackageMutation } from "@/hooks/usePackage";
 import { useSuggestionListFilterHref, withPackageFilter } from "@/hooks/useSuggestionListFilters";
 import { cx } from "@/utils/className";
 import { formatTime } from "@/utils/date";
@@ -27,10 +26,21 @@ import {
   shownRows,
 } from "./suggestionItems";
 
+/**
+ * What the buttons of a packages list do, so that the list serves one suggestion or several at once.
+ */
+export type PackageActions = {
+  setIgnored: (attributes: string[], ignored: boolean) => void;
+  /** Absent when no package can have been added by hand. */
+  remove?: (attributes: string[]) => void;
+  /** Whether a change to any of these attributes is in progress. */
+  isPending: (attributes: string[]) => boolean;
+};
+
 type PackageProps = {
   slot: PackageSlot;
-  suggestionId: number;
-  editable: boolean;
+  /** Absent when the packages can't be edited. */
+  actions?: PackageActions;
   /** Whether ignored attributes are shown when a group is unfolded. */
   showIgnored: boolean;
 };
@@ -39,31 +49,29 @@ type PackageProps = {
  * One row of a suggestion's packages list.
  * Either an attribute alone, or the attributes of the same package folded together.
  */
-export function Package({ slot, suggestionId, editable, showIgnored }: PackageProps) {
+export function Package({ slot, actions, showIgnored }: PackageProps) {
   return slot.group && slot.attributes.length > 1 ? (
     <AttributeGroup
       group={slot.group}
       attributes={slot.attributes}
-      suggestionId={suggestionId}
-      editable={editable}
+      actions={actions}
       showIgnored={showIgnored}
     />
   ) : (
-    <Attribute row={slot.attributes[0]} suggestionId={suggestionId} editable={editable} />
+    <Attribute row={slot.attributes[0]} actions={actions} />
   );
 }
 
 type AttributeProps = {
   row: ItemRow<PackageEntry>;
-  suggestionId: number;
-  editable: boolean;
+  actions?: PackageActions;
 };
 
 /** An attribute on its own in the packages list. */
-function Attribute({ row, suggestionId, editable }: AttributeProps) {
+function Attribute({ row, actions }: AttributeProps) {
   return (
     <li>
-      <PackageItemLine suggestionId={suggestionId} editable={editable} attributes={[row]}>
+      <PackageItemLine actions={actions} attributes={[row]}>
         <PackageSummary
           title={<AttributeTitle attribute={row.item.attribute} />}
           description={row.item.pkg.description}
@@ -82,8 +90,7 @@ type AttributeGroupProps = {
   group: PackageGroup;
   /** In their original order, whatever their state. */
   attributes: ItemRow<PackageEntry>[];
-  suggestionId: number;
-  editable: boolean;
+  actions?: PackageActions;
   showIgnored: boolean;
 };
 
@@ -98,19 +105,13 @@ function attributeCount(total: number, ignored: number): string {
  * Attributes of the same package in one row, which unfolds to the attributes themselves.
  * The group can be ignored or restored as a whole, or attribute by attribute.
  */
-function AttributeGroup({
-  group,
-  attributes,
-  suggestionId,
-  editable,
-  showIgnored,
-}: AttributeGroupProps) {
+function AttributeGroup({ group, attributes, actions, showIgnored }: AttributeGroupProps) {
   const [open, setOpen] = useState(false);
   const branches = sharedBranches(attributes);
 
   return (
     <li>
-      <PackageItemLine suggestionId={suggestionId} editable={editable} attributes={attributes}>
+      <PackageItemLine actions={actions} attributes={attributes}>
         <PackageSummary
           title={
             <>
@@ -136,13 +137,7 @@ function AttributeGroup({
       <Collapsible open={open}>
         <ul className={`column gap-small ${styles.attributes}`}>
           {shownRows(attributes, showIgnored).map((row) => (
-            <GroupedAttribute
-              key={row.key}
-              row={row}
-              suggestionId={suggestionId}
-              editable={editable}
-              showBranches={!branches}
-            />
+            <GroupedAttribute key={row.key} row={row} actions={actions} showBranches={!branches} />
           ))}
         </ul>
       </Collapsible>
@@ -156,10 +151,10 @@ type GroupedAttributeProps = AttributeProps & {
 };
 
 /** An attribute in an unfolded group, whose package details are already shown by the group. */
-function GroupedAttribute({ row, suggestionId, editable, showBranches }: GroupedAttributeProps) {
+function GroupedAttribute({ row, actions, showBranches }: GroupedAttributeProps) {
   return (
     <li>
-      <PackageItemLine suggestionId={suggestionId} editable={editable} attributes={[row]}>
+      <PackageItemLine actions={actions} attributes={[row]}>
         <PackageSummary
           title={<AttributeTitle attribute={row.item.attribute} />}
           description={null}
@@ -172,8 +167,7 @@ function GroupedAttribute({ row, suggestionId, editable, showBranches }: Grouped
 }
 
 type PackageItemLineProps = {
-  suggestionId: number;
-  editable: boolean;
+  actions?: PackageActions;
   /** Attributes the button acts on. */
   attributes: readonly ItemRow<PackageEntry>[];
   children: ComponentChildren;
@@ -184,16 +178,15 @@ type PackageItemLineProps = {
  * Attributes added by hand can only be deleted, so the button deletes when all of them were added.
  * Otherwise it ignores or restores the others: it restores only when all of them are ignored, and ignores otherwise.
  */
-function PackageItemLine({ suggestionId, editable, attributes, children }: PackageItemLineProps) {
+function PackageItemLine({ actions, attributes, children }: PackageItemLineProps) {
   const others = attributes.filter((row) => row.state !== "added");
   return others.length === 0 ? (
-    <DeleteItemLine suggestionId={suggestionId} editable={editable} attributes={attributes}>
+    <DeleteItemLine actions={actions} attributes={attributes}>
       {children}
     </DeleteItemLine>
   ) : (
     <IgnoreRestoreItemLine
-      suggestionId={suggestionId}
-      editable={editable}
+      actions={actions}
       attributes={others}
       // Attributes added by hand are active, so the line doesn't look ignored with any of them.
       looksIgnored={allIgnored(attributes)}
@@ -204,13 +197,11 @@ function PackageItemLine({ suggestionId, editable, attributes, children }: Packa
 }
 
 function IgnoreRestoreItemLine({
-  suggestionId,
-  editable,
+  actions,
   attributes,
   looksIgnored,
   children,
 }: PackageItemLineProps & { looksIgnored: boolean }) {
-  const mutation = usePackageMutation(suggestionId);
   const ignored = allIgnored(attributes);
 
   function handleClick() {
@@ -218,22 +209,19 @@ function IgnoreRestoreItemLine({
     const pending = attributes
       .filter((row) => (row.state === "ignored") === ignored)
       .map((row) => row.item.attribute);
-    mutation.mutate({
-      id: suggestionId,
-      data: { package_attributes: pending, ignored: !ignored },
-    });
+    actions?.setIgnored(pending, !ignored);
   }
 
   return (
     <SuggestionItemLine
       ignored={looksIgnored}
       action={
-        editable && (
+        actions && (
           <IgnoreRestoreButton
             action={ignored ? "restore" : "ignore"}
             icon={ignored ? PackagePlusIcon : PackageMinusIcon}
             onClick={handleClick}
-            disabled={mutation.isPending}
+            disabled={actions.isPending(attributes.map((row) => row.item.attribute))}
           />
         )
       }
@@ -243,26 +231,20 @@ function IgnoreRestoreItemLine({
   );
 }
 
-function DeleteItemLine({ suggestionId, editable, attributes, children }: PackageItemLineProps) {
-  const mutation = useDeletePackageMutation(suggestionId);
-
-  function handleClick() {
-    mutation.mutate({
-      id: suggestionId,
-      params: { package_attributes: attributes.map((row) => row.item.attribute) },
-    });
-  }
+function DeleteItemLine({ actions, attributes, children }: PackageItemLineProps) {
+  const remove = actions?.remove;
 
   return (
     <SuggestionItemLine
       ignored={false}
       action={
-        editable && (
+        actions &&
+        remove && (
           <IgnoreRestoreButton
             action="delete"
             icon={PackageMinusIcon}
-            onClick={handleClick}
-            disabled={mutation.isPending}
+            onClick={() => remove(attributes.map((row) => row.item.attribute))}
+            disabled={actions.isPending(attributes.map((row) => row.item.attribute))}
           />
         )
       }

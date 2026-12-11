@@ -415,6 +415,7 @@ class SharedPackageSerializer(serializers.Serializer):
     status = serializers.ChoiceField(
         choices=[status.value for status in CachedSuggestion.PackageStatus]
     )
+    description = serializers.CharField(allow_null=True)
 
 
 class SharedMaintainerSerializer(serializers.Serializer):
@@ -426,6 +427,9 @@ class SharedMaintainerSerializer(serializers.Serializer):
             CachedSuggestion.MaintainerStatus.ACTIVE.value,
             CachedSuggestion.MaintainerStatus.IGNORED.value,
         ]
+    )
+    orphan = serializers.BooleanField(
+        help_text="Whether this maintainer no longer has any active package in every selected suggestion.",
     )
 
 
@@ -453,9 +457,13 @@ class SuggestionSharedStateSerializer(serializers.Serializer):
         child=SharedPackageSerializer(),
         help_text="Packages every selected suggestion holds with the same status, keyed by attribute.",
     )
+    package_groups = PackageGroupSerializer(
+        many=True,
+        help_text="The package groups of the shared packages, listing only shared attributes.",
+    )
     maintainers = serializers.DictField(
         child=SharedMaintainerSerializer(),
-        help_text="Maintainers every selected suggestion came with, with the same status, keyed by GitHub ID. Maintainers added by hand are left out.",
+        help_text="Maintainers every selected suggestion came with, with the same status and orphan status, keyed by GitHub ID. Maintainers added by hand are left out.",
     )
     url_references = serializers.DictField(
         child=SuggestionStatusUrlReferenceSerializer(),

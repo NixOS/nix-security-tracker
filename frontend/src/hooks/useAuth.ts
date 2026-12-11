@@ -28,6 +28,12 @@ export function useAuth() {
   };
 }
 
+/** Whether the user may edit suggestions, mirroring the permission the API enforces. */
+export function useCanEditSuggestions(): boolean {
+  const { user } = useAuth();
+  return Boolean(user?.is_committer || user?.is_admin);
+}
+
 /** Builds and submits a hidden POST form (handles the CSRF token + server-side redirect). */
 function submitForm(action: string, fields: Record<string, string>): void {
   const form = document.createElement("form");

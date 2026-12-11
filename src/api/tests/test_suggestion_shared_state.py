@@ -27,6 +27,13 @@ def shared_state(client: APIClient, query: str = EVERYTHING) -> dict:
     return response.data
 
 
+def package_statuses(state: dict) -> dict[str, str]:
+    """The status of each shared package, by attribute."""
+    return {
+        attribute: entry["status"] for attribute, entry in state["packages"].items()
+    }
+
+
 def test_shared_state_of_unfiltered_selection_is_refused(
     make_cached_suggestion: Callable[..., CVEDerivationClusterProposal],
     anonymous_client: APIClient,
@@ -47,7 +54,7 @@ def test_shared_state_of_a_single_suggestion(
     state = shared_state(anonymous_client)
     assert state is not None
     assert state["comment"] == "foo"
-    assert state["packages"] == {drv.attribute: {"status": "active"}}
+    assert package_statuses(state) == {drv.attribute: "active"}
 
 
 def test_shared_state_of_an_empty_selection(
@@ -59,6 +66,7 @@ def test_shared_state_of_an_empty_selection(
         "in_issue_draft": None,
         "comment": None,
         "packages": {},
+        "package_groups": [],
         "maintainers": {},
         "url_references": {},
     }
@@ -175,9 +183,7 @@ def test_shared_active_package(
 ) -> None:
     for _ in range(2):
         make_cached_suggestion()
-    assert shared_state(anonymous_client)["packages"] == {
-        drv.attribute: {"status": "active"}
-    }
+    assert package_statuses(shared_state(anonymous_client)) == {drv.attribute: "active"}
 
 
 def test_shared_ignored_package(
@@ -187,9 +193,31 @@ def test_shared_ignored_package(
 ) -> None:
     for _ in range(2):
         make_cached_suggestion().ignore_packages([drv.attribute])
-    assert shared_state(anonymous_client)["packages"] == {
-        drv.attribute: {"status": "ignored"}
+    assert package_statuses(shared_state(anonymous_client)) == {
+        drv.attribute: "ignored"
     }
+
+
+def test_package_groups_list_only_shared_attributes(
+    make_cached_suggestion: Callable[..., CVEDerivationClusterProposal],
+    make_container: Callable[..., Container],
+    make_drv: Callable[..., NixDerivation],
+    anonymous_client: APIClient,
+) -> None:
+    shared, other = (
+        make_drv(pname="foo", attribute=a) for a in ["foo", "pkgsStatic.foo"]
+    )
+    make_cached_suggestion(
+        container=make_container(cve_id="CVE-2025-1000"),
+        drvs={drv: ProvenanceFlags.PACKAGE_NAME_MATCH for drv in [shared, other]},
+    )
+    make_cached_suggestion(
+        container=make_container(cve_id="CVE-2025-1001"),
+        drvs={shared: ProvenanceFlags.PACKAGE_NAME_MATCH},
+    )
+    groups = shared_state(anonymous_client)["package_groups"]
+    assert [group["attributes"] for group in groups] == [["foo"]]
+    assert groups[0]["name"] == "foo"
 
 
 def test_package_in_different_states_is_not_shared(
@@ -214,6 +242,22 @@ def test_package_missing_from_a_suggestion_is_not_shared(
     assert shared_state(anonymous_client)["packages"] == {}
 
 
+def test_package_missing_from_the_describing_suggestion_has_no_description(
+    make_cached_suggestion: Callable[..., CVEDerivationClusterProposal],
+) -> None:
+    """
+    The suggestion describing the shared packages may have changed since they were computed.
+    A package it no longer holds is left without a description rather than failing.
+    """
+    make_cached_suggestion()
+    shared_packages = {"missing": {"status": "active"}}
+    groups = CVEDerivationClusterProposal.objects.all()._describe_shared_packages(
+        shared_packages
+    )
+    assert groups == []
+    assert shared_packages["missing"]["description"] is None
+
+
 def test_shared_active_maintainer(
     make_cached_suggestion: Callable[..., CVEDerivationClusterProposal],
     maintainer: NixMaintainer,
@@ -224,6 +268,7 @@ def test_shared_active_maintainer(
     maintainers = shared_state(anonymous_client)["maintainers"]
     assert list(maintainers) == [str(maintainer.github_id)]
     assert maintainers[str(maintainer.github_id)]["status"] == "active"
+    assert not maintainers[str(maintainer.github_id)]["orphan"]
     assert (
         maintainers[str(maintainer.github_id)]["maintainer"]["github_id"]
         == maintainer.github_id
@@ -249,6 +294,37 @@ def test_maintainer_in_different_states_is_not_shared(
 ) -> None:
     make_cached_suggestion()
     make_cached_suggestion().ignore_maintainer(maintainer.github_id)
+    assert shared_state(anonymous_client)["maintainers"] == {}
+
+
+def test_orphan_maintainer_is_shared_as_orphan(
+    make_cached_suggestion: Callable[..., CVEDerivationClusterProposal],
+    drv: NixDerivation,
+    maintainer: NixMaintainer,
+    anonymous_client: APIClient,
+) -> None:
+    """
+    A maintainer whose packages are all ignored is shared as an orphan, as it is on each suggestion.
+    """
+    for _ in range(2):
+        make_cached_suggestion().ignore_packages([drv.attribute])
+    maintainers = shared_state(anonymous_client)["maintainers"]
+    assert list(maintainers) == [str(maintainer.github_id)]
+    assert maintainers[str(maintainer.github_id)]["status"] == "active"
+    assert maintainers[str(maintainer.github_id)]["orphan"]
+
+
+def test_maintainer_orphan_in_one_suggestion_is_not_shared(
+    make_cached_suggestion: Callable[..., CVEDerivationClusterProposal],
+    drv: NixDerivation,
+    maintainer: NixMaintainer,
+    anonymous_client: APIClient,
+) -> None:
+    """
+    Being an orphan is part of a maintainer's state, so a maintainer orphan in some suggestions only isn't shared.
+    """
+    make_cached_suggestion()
+    make_cached_suggestion().ignore_packages([drv.attribute])
     assert shared_state(anonymous_client)["maintainers"] == {}
 
 
@@ -350,8 +426,8 @@ def test_a_shared_package_is_accepted_by_the_bulk_operation(
     staff_client: APIClient,
 ) -> None:
     suggestions = [make_cached_suggestion() for _ in range(2)]
-    packages = shared_state(staff_client, "status=pending")["packages"]
-    assert packages == {drv.attribute: {"status": "active"}}
+    packages = package_statuses(shared_state(staff_client, "status=pending"))
+    assert packages == {drv.attribute: "active"}
 
     response = staff_client.patch(
         f"{PACKAGES_URL}?status=pending",

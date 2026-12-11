@@ -1,5 +1,10 @@
 import type { PackageGroup, SuggestionPackages } from "@/api/generated/models";
-import { Package } from "./Package";
+import {
+  useDeletePackageMutation,
+  usePackageMutation,
+  usePendingPackageAttributes,
+} from "@/hooks/usePackage";
+import { Package, type PackageActions } from "./Package";
 import { PackageAddForm } from "./PackageAddForm";
 import { SuggestionItemCollection } from "./SuggestionItemCollection";
 import { SuggestionSectionHeading } from "./SuggestionSectionHeadings";
@@ -22,6 +27,19 @@ export function CategorizedPackagesList({
   editable,
 }: Props) {
   const rows = packageSlotRows(packages, unavailable, groups);
+  const ignoreRestore = usePackageMutation(suggestionId);
+  const remove = useDeletePackageMutation(suggestionId);
+  const pendingAttributes = usePendingPackageAttributes(suggestionId);
+  const actions: PackageActions = {
+    setIgnored: (attributes, ignored) =>
+      ignoreRestore.mutate({
+        id: suggestionId,
+        data: { package_attributes: attributes, ignored },
+      }),
+    remove: (attributes) =>
+      remove.mutate({ id: suggestionId, params: { package_attributes: attributes } }),
+    isPending: (attributes) => attributes.some((attribute) => pendingAttributes.has(attribute)),
+  };
   return (
     <SuggestionItemCollection
       rows={rows}
@@ -30,12 +48,7 @@ export function CategorizedPackagesList({
       dividers
       ignoredCount={ignoredRows(rows.flatMap((row) => row.item.attributes)).length}
       renderRow={({ item }, showIgnored) => (
-        <Package
-          slot={item}
-          suggestionId={suggestionId}
-          editable={editable}
-          showIgnored={showIgnored}
-        />
+        <Package slot={item} actions={editable ? actions : undefined} showIgnored={showIgnored} />
       )}
       footer={editable && <PackageAddForm suggestionId={suggestionId} />}
     />

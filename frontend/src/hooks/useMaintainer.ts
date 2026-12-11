@@ -9,7 +9,11 @@ import type {
   PatchedSuggestionMaintainerUpdate,
 } from "@/api/generated/models";
 import { optimisticSuggestionHandlers, withStatus } from "@/hooks/optimisticSuggestion";
-import { invalidateActivityLog, setCachedSuggestion } from "@/utils/suggestionCache";
+import {
+  invalidateActivityLog,
+  invalidateSharedState,
+  setCachedSuggestion,
+} from "@/utils/suggestionCache";
 
 type MutationVars = { id: number; data: PatchedSuggestionMaintainerUpdate };
 
@@ -54,6 +58,7 @@ export function useAddMaintainerMutation(suggestionId: number) {
         }));
         invalidateActivityLog(queryClient, suggestionId);
       },
+      onSettled: () => invalidateSharedState(queryClient),
     },
   });
 }

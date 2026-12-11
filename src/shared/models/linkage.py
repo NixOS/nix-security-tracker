@@ -1,4 +1,4 @@
-from collections.abc import Callable
+from collections.abc import Callable, Hashable
 from copy import copy
 from dataclasses import dataclass
 from enum import STRICT, IntFlag
@@ -85,6 +85,8 @@ class SharedState:
     # Empty string when every suggestion holds no comment, None when they differ.
     comment: str | None
     packages: dict[str, dict]
+    # The package groups of the shared packages, limited to them.
+    package_groups: list[dict]
     maintainers: dict[str, dict]
     url_references: dict[str, dict]
 
@@ -124,11 +126,13 @@ class PackageStatusesWithoutAdded(JSONObjectStatuses):
 def _shared_entries(
     per_suggestion: list[dict[str, dict]],
     merge: Callable[[list[dict]], dict] = lambda entries: entries[0],
+    state: Callable[[dict], Hashable] = lambda entry: entry["status"],
 ) -> dict[str, dict]:
     """
     Keep the entries every suggestion holds, in the same state (intersection).
 
-    An entry missing from one suggestion, or with different statuses across suggestions, is left out.
+    An entry missing from one suggestion, or in different states across suggestions, is left out.
+    `state` tells what an entry's state is; by default, its status.
 
     Only the key identifies an entry, so the copies held by each suggestion may differ
     (a reference carries the name and tags it was given on that suggestion, a maintainer
@@ -141,7 +145,7 @@ def _shared_entries(
     shared = {}
     for key in keys:
         entries = [suggestion[key] for suggestion in per_suggestion]
-        if len({entry["status"] for entry in entries}) == 1:
+        if len({state(entry) for entry in entries}) == 1:
             shared[key] = merge(entries)
     return shared
 
@@ -417,6 +421,7 @@ class CVEDerivationClusterProposalQuerySet(models.QuerySet):
                     github_id: {
                         "maintainer": entry["maintainer"],
                         "status": entry["status"],
+                        "orphan": entry["orphan"],
                     }
                     for github_id, entry in payload_maintainers.items()
                     if entry["status"] != "added"
@@ -424,14 +429,45 @@ class CVEDerivationClusterProposalQuerySet(models.QuerySet):
             )
             references.append(payload_references)
 
+        shared_packages = _shared_entries(packages)
+        package_groups = self._describe_shared_packages(shared_packages)
+
         return SharedState(
             status=next(iter(statuses)) if len(statuses) == 1 else None,
             in_issue_draft=next(iter(drafts)) if len(drafts) == 1 else None,
             comment=next(iter(comments)) if len(comments) == 1 else None,
-            packages=_shared_entries(packages),
-            maintainers=_shared_entries(maintainers),
+            packages=shared_packages,
+            package_groups=package_groups,
+            # NOTE(@florentc): Whether a maintainer is an orphan is part of its state, as on a suggestion.
+            maintainers=_shared_entries(
+                maintainers, state=lambda entry: (entry["status"], entry["orphan"])
+            ),
             url_references=_shared_entries(references, merge=merge_references),
         )
+
+    def _describe_shared_packages(self, shared_packages: dict[str, dict]) -> list[dict]:
+        """
+        Add its description to each shared package, and return the package groups they belong to.
+
+        Every selected suggestion holds every shared package, so any one of them describes it.
+        Reading a single payload keeps the cost independent of the size of the selection.
+        """
+        if not shared_packages:
+            return []
+        payload_packages, payload_groups = self.values_list(
+            KeyTransform("packages", "cached__payload"),
+            KeyTransform("attribute_package_groups", "cached__payload"),
+        ).first() or ({}, [])
+        for attribute, entry in shared_packages.items():
+            # NOTE(@florentc): The suggestion read here may have changed since the shared packages were computed.
+            package = payload_packages.get(attribute, {}).get("package", {})
+            entry["description"] = package.get("description")
+        groups = []
+        for group in payload_groups:
+            attributes = [a for a in group["attributes"] if a in shared_packages]
+            if attributes:
+                groups.append({**group, "attributes": attributes})
+        return groups
 
 
 @pghistory.track(

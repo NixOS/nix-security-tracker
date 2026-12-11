@@ -5,7 +5,7 @@ import type { Suggestion as SuggestionType } from "@/api/generated/models";
 import { ExternalLink } from "@/components/ui/ExternalLink";
 import { InlineIcon } from "@/components/ui/InlineIcon";
 import { LegendCard } from "@/components/ui/LegendCard";
-import { useAuth } from "@/hooks/useAuth";
+import { useCanEditSuggestions } from "@/hooks/useAuth";
 import { useInheritedViewMode } from "@/hooks/useInheritedViewMode";
 import {
   DEFAULT_SUGGESTION_VIEW_MODE,
@@ -37,8 +37,7 @@ export function Suggestion({
   const { id, cve_id, title, description, status, rejection_reason, issue_code, metrics } =
     suggestion;
 
-  const { user } = useAuth();
-  const userCanEdit = Boolean(user?.is_committer || user?.is_admin);
+  const userCanEdit = useCanEditSuggestions();
 
   const { viewMode, selectedViewMode, setOwnViewMode } = useInheritedViewMode(
     inheritedViewMode,
