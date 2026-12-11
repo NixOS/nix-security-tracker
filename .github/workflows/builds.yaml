@@ -28,6 +28,8 @@ jobs:
           diagnostic-endpoint: ""
       - run: nix-build -A git-hooks
       - run: nix-build -A tests
+      # Catches evaluation errors in the systems that aren't built below
+      - run: nix-instantiate -A systems
       - run: |
           nix-build -A ci
           result/bin/deploy build

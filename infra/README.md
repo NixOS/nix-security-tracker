@@ -23,6 +23,60 @@ For more instructions on how to use OpenTofu refer to the [upstream documentatio
 Since Hetzner Cloud doesn't support NixOS out of the box, the VM was initially spawned as a Debian host and then it was converted to NixOS as per the [provisioning NixOS via SSH tutorial](https://nix.dev/tutorials/nixos/provisioning-remote-machines).
 If in the future we need to create more VMs and do it in a declarative way, we can use [nixos-anywhere](https://github.com/nix-community/nixos-anywhere).
 
+## Dedicated host
+
+In the near future, the [dedicated host](./dedicated) will run the production, staging and support guests as [cloud-hypervisor](https://www.cloudhypervisor.org/) VMs on ZFS volumes.
+Guest names, addresses, sizes and disks are all in [`dedicated/topology.nix`](./dedicated/topology.nix).
+
+- host: Runs only the VMs, network and vmagent/vlagent to ship metrics and logs to the support guest.
+  - VMs: cloud hypervisor units (`vm-<name>.service`, these don't restart automatically when changed)
+  - nginx: relay https by SNI, http by `Host` header to the guests.
+  - vlagent/vmagent: ship local metrics and logs to the support guest.
+  - ipv4 nat
+  - ssh port forwarding: 22 to production, 2200 to the host, 2210 to production, 2211 to staging, 2212 to support.
+  - ipv6 routing: each guest has a public address in `2a01:4f9:3b:220e:1::/80`. They also listen to the same SSH port as on the host.
+
+- Guests: ordinary NixOS machines, boot from their own disk (zfs volume on the host).
+  - support: runs victoriametrics, victorialogs, grafana.
+    Grafana on the support guest only listens locally: `ssh -L 3000:localhost:3000 -p 2212 root@65.21.200.158`.
+  - staging
+  - production: separate volume for postgres data that can be snapshotted on the host.
+
+All machines can be built with `nix-build -A systems.dedicated-<host|production|staging|support>` from ../default.nix and deployed with `infra/deploy.sh` from the repository root.
+
+Serial console, from the host: `socat -,raw,echo=0,escape=0x1d UNIX-CONNECT:/run/vm-<name>/serial.sock` (`Ctrl-]` to exit).
+
+CI deploys the support guest on every merge to `main`, and the host on every merge to `production`.
+Try changes to the host's network with `test` before merging: a reboot undoes it.
+
+```bash
+infra/deploy.sh test host
+infra/deploy.sh switch support
+```
+
+### Adding a guest
+
+1. Create its zvols on the host, with the sizes from `topology.nix`.
+
+   ```bash
+   zfs create -o canmount=off -o mountpoint=none -o primarycache=metadata zroot/vms  # once
+   zfs create -V 30G -o volblocksize=16K zroot/vms/support
+   ```
+
+2. Build its installer and copy it to the host, then run it there.
+   It refuses to touch a disk that isn't empty or a guest that is running.
+
+   ```bash
+   NIX_SSHOPTS="-p 2200" nix-copy-closure --to root@65.21.200.158 $(nix-build -A dedicated-install.support)
+   ssh -p 2200 root@65.21.200.158 /nix/store/...-install-support/bin/install-support [--ssh-host-keys DIR]
+   ```
+
+   It leaves the guest's filesystems mounted under `/mnt/vm-<name>`, so you can copy in state before the first boot.
+   Unmount them with `umount -R /mnt/vm-<name>` when done.
+
+3. Set `enable = true` for the guest in `topology.nix` and deploy the host, which starts the VM and routes its traffic.
+   If it has metrics, deploy the support guest too, so it scrapes the guest instead of its old address.
+
 ## Deploying the security tracker
 
 Deployments happen automatically via GitHub Actions. Whenever a merge happens on the `main` branch, a GitHub Action runs that updates the staging deployment of the tracker (tracker-staging.security.nixos.org).

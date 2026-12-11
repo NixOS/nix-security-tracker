@@ -66,8 +66,57 @@ rec {
   };
 
   # NixOS systems for deployment, see infra/deploy.sh
-  staging = import (pkgs.path + "/nixos") { configuration = ./infra/staging.nix; };
-  production = import (pkgs.path + "/nixos") { configuration = ./infra/production.nix; };
+  staging = nixos ./infra/staging.nix { };
+  production = nixos ./infra/production.nix { };
+  # The dedicated host and its guests. As in NixOps, every machine gets the whole network as a
+  # module argument (`topology`), and each guest also gets its own entry in it (`guest`).
+  dedicated-host = nixos ./infra/dedicated { topology = dedicated-topology; };
+  dedicated-production = dedicated-guest "production";
+  dedicated-staging = dedicated-guest "staging";
+  dedicated-support = dedicated-guest "support";
+  # Scripts that install the guests from the host.
+  dedicated-install =
+    builtins.mapAttrs
+      (
+        name: system:
+        pkgs.callPackage ./infra/dedicated/install.nix {
+          inherit system;
+          guest = dedicated-topology.guests.${name};
+        }
+      )
+      {
+        production = dedicated-production;
+        staging = dedicated-staging;
+        support = dedicated-support;
+      };
+  dedicated-topology = import ./infra/dedicated/topology.nix;
+  dedicated-guest =
+    name:
+    nixos ./infra/dedicated/guests/${name}.nix {
+      topology = dedicated-topology;
+      guest = dedicated-topology.guests.${name};
+    };
+  # Every NixOS system and guest installer above, as derivations, for CI to evaluate:
+  # `nix-instantiate -A systems`, or `nix-build -A systems.<name>` for one of them.
+  systems =
+    builtins.mapAttrs (_: system: system.config.system.build.toplevel) {
+      inherit
+        staging
+        production
+        dedicated-host
+        dedicated-production
+        dedicated-staging
+        dedicated-support
+        ;
+    }
+    // pkgs.lib.mapAttrs' (name: pkgs.lib.nameValuePair "install-${name}") dedicated-install;
+  nixos =
+    configuration: specialArgs:
+    import (pkgs.path + "/nixos/lib/eval-config.nix") {
+      system = builtins.currentSystem;
+      modules = [ configuration ];
+      inherit specialArgs;
+    };
 
   # commands for CI actions
   ci =
