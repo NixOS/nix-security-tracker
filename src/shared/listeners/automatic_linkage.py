@@ -13,10 +13,12 @@ from dataclasses import dataclass, field
 import pghistory
 import pgpubsub
 from django.conf import settings
+from django.contrib.postgres.search import TrigramWordSimilarity
 from django.db import models, transaction
 from django.db.models import (
     Case,
     IntegerField,
+    Min,
     Q,
     Value,
     When,
@@ -219,6 +221,19 @@ def _cpe_vendor_product_pairs(
     return pairs
 
 
+def name_match(term: str, min_similarity: float) -> Q:
+    # Many derivations share a name, so each distinct name is scored once.
+    # Wrapping the name in an aggregate keeps the score from being computed per row.
+    similar_names = (
+        NixDerivation.objects.filter(name__icontains=term)
+        .values("name")
+        .alias(similarity=TrigramWordSimilarity(Value(term), Min("name")))
+        .filter(similarity__gte=min_similarity)
+        .values("name")
+    )
+    return Q(name__icontains=term) & Q(name__in=similar_names)
+
+
 @dataclass
 class Candidates:
     derivations: models.QuerySet
@@ -242,11 +257,11 @@ def produce_linkage_candidates(
 
     package_q = Q()
     for name in package_names:
-        package_q |= Q(name__icontains=name)
+        package_q |= name_match(name, min_similarity=0.58)
 
     product_q = Q()
     for product in products:
-        product_q |= Q(name__icontains=product)
+        product_q |= name_match(product, min_similarity=0.58)
 
     cpe_q = Q()
     for vendor, product in cpe_pairs:
