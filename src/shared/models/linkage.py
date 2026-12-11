@@ -481,7 +481,7 @@ class CVEDerivationClusterProposal(TimeStampMixin):
 
     @classproperty
     def CURRENT_ALGORITHM_VERSION(cls) -> int:  # noqa: N802
-        return 2
+        return 3
 
     cached: "shared.models.cached.CachedSuggestions"
 

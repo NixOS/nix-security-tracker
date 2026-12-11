@@ -452,6 +452,34 @@ def test_name_match_is_case_insensitive_and_literal(
     )
 
 
+@pytest.mark.parametrize(
+    ("field", "term", "drv_pname", "matches"),
+    [
+        ("package_name", "go", "gomod", True),
+        ("package_name", "go", "mongodb", False),
+        ("package_name", "openssl", "openssl-legacy", True),
+        ("package_name", "curl", "libcurl", True),
+        ("product", "go", "gomod", True),
+        ("product", "go", "mongodb", False),
+    ],
+)
+def test_name_match_needs_word_similarity(
+    make_container: Callable[..., Container],
+    make_drv: Callable[..., NixDerivation],
+    field: str,
+    term: str,
+    drv_pname: str,
+    matches: bool,
+) -> None:
+    container = make_container(**{"package_name": None, "product": None, field: term})
+    drv = make_drv(pname=drv_pname)
+
+    assert build_new_links(container)
+    assert (
+        DerivationClusterProposalLink.objects.filter(derivation=drv).exists() == matches
+    )
+
+
 def test_cpe_match_is_case_insensitive(
     make_container: Callable[..., Container],
     make_drv: Callable[..., NixDerivation],

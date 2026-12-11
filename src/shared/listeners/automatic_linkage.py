@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 import pghistory
 import pgpubsub
 from django.conf import settings
+from django.contrib.postgres.search import TrigramWordSimilarity
 from django.db import models, transaction
 from django.db.models import (
     Case,
@@ -21,6 +22,7 @@ from django.db.models import (
     Value,
     When,
 )
+from django.db.models.lookups import GreaterThanOrEqual
 
 from shared.channels import NewContainer
 from shared.models.cve import Container
@@ -219,6 +221,12 @@ def _cpe_vendor_product_pairs(
     return pairs
 
 
+def name_match(term: str, min_similarity: float) -> Q:
+    return Q(name__icontains=term) & Q(
+        GreaterThanOrEqual(TrigramWordSimilarity(Value(term), "name"), min_similarity)
+    )
+
+
 @dataclass
 class Candidates:
     derivations: models.QuerySet
@@ -242,11 +250,11 @@ def produce_linkage_candidates(
 
     package_q = Q()
     for name in package_names:
-        package_q |= Q(name__icontains=name)
+        package_q |= name_match(name, min_similarity=0.58)
 
     product_q = Q()
     for product in products:
-        product_q |= Q(name__icontains=product)
+        product_q |= name_match(product, min_similarity=0.58)
 
     cpe_q = Q()
     for vendor, product in cpe_pairs:
