@@ -21,7 +21,7 @@ class MissingCPEsView(ListAPIView):
     @extend_schema(
         operation_id="listMissingCPEs",
         description=(
-            "List CPE vendor/product pairs that validated suggestions tie to a package attribute, but that the attribute does not declare in the latest evaluation of any current branch."
+            "List CPE vendor/product pairs that validated suggestions tie to a package attribute, but that the attribute does not declare on any current branch, as of the tracker's latest snapshot of that branch."
         ),
         responses={200: MissingCPEs},
     )

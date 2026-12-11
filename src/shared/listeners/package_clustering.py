@@ -11,6 +11,7 @@ from shared.listeners.automatic_linkage import refresh_suggestion_derivation_lin
 from shared.models import NixDerivation, NixEvaluation
 from shared.models.linkage import CVEDerivationClusterProposal
 from shared.package_clustering import cluster_packages
+from shared.snapshot import update_branch_snapshot
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +37,12 @@ def cluster_after_evaluation(old: NixEvaluation, new: NixEvaluation) -> None:
             f"updated {result.packages_updated}, created {result.packages_created} packages, "
             f"updated {result.attrpaths_updated}, created {result.attrpaths_created} attrpaths."
         )
+        try:
+            with transaction.atomic():
+                update_branch_snapshot(new)
+        except Exception:
+            # The next evaluation or deployment catches up, that's no reason to undo the clustering.
+            logger.exception("Failed to take branch snapshots of evaluation %s", new)
     # Do this even when the evaluation failed to refresh potential earlier succesful ones.
     transaction.on_commit(refresh_suggestions_if_queue_drained)
 

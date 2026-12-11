@@ -491,6 +491,26 @@ in
             '';
           };
 
+          # Evaluations get a snapshot when they complete.
+          # This is for the first deployment, new branches that start at a commit we already evaluated, and evaluations whose snapshot failed.
+          nix-security-tracker-branch-snapshots = {
+            description = "Web security tracker - catch up on branch snapshots";
+            after = [
+              "network.target"
+              "postgresql.service"
+              "nix-security-tracker-migrations.service"
+            ];
+            requires = [
+              "postgresql.service"
+              "nix-security-tracker-migrations.service"
+            ];
+
+            serviceConfig.Type = "oneshot";
+            script = ''
+              ${manage.name} update_branch_snapshots
+            '';
+          };
+
           nix-security-tracker-worker = {
             description = "Web security tracker - background job processor";
             requiredBy = [ "nix-security-tracker-workers.target" ];
