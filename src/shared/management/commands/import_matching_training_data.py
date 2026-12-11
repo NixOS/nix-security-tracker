@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pgtrigger
+from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 
 from shared.matching_training_data import ensure_benchmark_evaluation
@@ -59,6 +60,9 @@ class Command(BaseCommand):
         )
 
     def handle(self, *args: Any, **options: Any) -> None:
+        if not settings.DEBUG:
+            raise CommandError("Training data can only be imported in debug mode.")
+
         input_dir: Path = options["input"]
         if not input_dir.is_dir():
             raise CommandError(f"Input directory does not exist: {input_dir}")

@@ -9,6 +9,7 @@ from shared.matching_training_data import serializers
 from shared.matching_training_data.serializers import (
     BENCHMARK_RELEASE_BRANCH,
     SCHEMA_VERSION,
+    TRAINING_ORG_UUID,
     ensure_benchmark_evaluation,
 )
 from shared.models.cve import Container, CveRecord, Tag
@@ -18,7 +19,12 @@ from shared.models.linkage import (
     PackageOverlay,
     ProvenanceFlags,
 )
-from shared.models.nix_evaluation import NixChannel, NixDerivation, NixEvaluation
+from shared.models.nix_evaluation import (
+    NixChannel,
+    NixDerivation,
+    NixDerivationMeta,
+    NixEvaluation,
+)
 from shared.models.package import Package
 
 
@@ -284,9 +290,59 @@ def test_import_is_idempotent_by_cve_id(
 
     assert first.pk != second.pk
     assert (
-        CVEDerivationClusterProposal.objects.filter(cve__cve_id="CVE-2026-1111").count()
+        CVEDerivationClusterProposal.objects.filter(
+            cve__cve_id="CVE-2026-1111", cve__assigner__uuid=TRAINING_ORG_UUID
+        ).count()
         == 1
     )
+    assert CveRecord.objects.filter(pk=container.cve.pk).exists()
+    assert CVEDerivationClusterProposal.objects.filter(pk=proposal.pk).exists()
+
+
+def test_reimport_removes_derivations_of_the_earlier_copy(
+    make_drv: Callable[..., NixDerivation],
+) -> None:
+    real = make_drv(pname="foo", attribute="foo")
+    record = {
+        "schema_version": 1,
+        "cve_id": "CVE-2026-3333",
+        "container": {
+            "tags": [],
+            "affected": [{"package_name": "foo", "cpes": []}],
+        },
+        "status": "accepted",
+        "algorithm_version": 1,
+        "derivationclusterproposallink_set": [
+            {
+                "derivation": {
+                    "attribute": "foo",
+                    "name": "foo-1.0",
+                    "system": "x86_64-linux",
+                    "known_vulnerabilities": [],
+                },
+                "provenance_flags": int(ProvenanceFlags.PACKAGE_NAME_MATCH),
+            },
+        ],
+    }
+
+    first = serializers.CVEDerivationClusterProposal(data=record)
+    assert first.is_valid(), first.errors
+    DerivationClusterProposalLink.objects.create(
+        proposal=first.save(),
+        derivation=real,
+        provenance_flags=int(ProvenanceFlags.PACKAGE_NAME_MATCH),
+    )
+
+    second = serializers.CVEDerivationClusterProposal(data=record)
+    assert second.is_valid(), second.errors
+    second.save()
+
+    benchmark = NixDerivation.objects.filter(
+        parent_evaluation__on_branches__name=BENCHMARK_RELEASE_BRANCH
+    )
+    assert benchmark.count() == 1
+    assert NixDerivationMeta.objects.filter(derivation__in=benchmark).count() == 1
+    assert NixDerivation.objects.filter(pk=real.pk).exists()
 
 
 def test_export_skips_overlay_on_unlinked_package(
