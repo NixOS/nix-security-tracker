@@ -156,21 +156,26 @@ You can set `GLITCHTIP_DSN` as a credential secret with a DSN and this will conn
 
 # Styling
 
-This project uses plain CSS with a utility-class approach. Utility classes make it possible to reuse sec-traker's existing UI elements without needing contributors to write any css.
+This project uses plain CSS with a utility-class approach.
+Utility classes make it possible to reuse sec-traker's existing UI elements without needing contributors to write any css.
 Rather than styling semantic classes, utility classes refer to UI elements directly.
-E.g. `rounded-box` for a standard container with rounded corners that we reuse across the project.
+
+> [!TIP]
+> `rounded box` for a standard container with rounded corners that we reuse across the project.
+
 Flex containers are use extensively as they are versatile and responsive.
-E.g `row` + `gap` + `center` to organize elements on a row, separated by gaps of the same standard size, and centered vertically.
+
+> [!TIP]
+> `row gap centered` to organize elements on a row, separated by gaps of the same standard size, and centered vertically.
 
 This design gives us a simple UI language that is easy to deploy and consistent (consistent colors, space sizes, etc).
 
 ## Architecture
 
-The CSS is organized into multiple CSS files, in `src/webview/static`, that are loaded in `src/shared/templates/base.html`. Consult each one for role and documentation. `utility.css` should contain all the classes you need for html templates.
-
-## Icons
-
-Icons rely on a custom icomoon webfont and class definitions to be used with the `<i>` tag. Consult [src/webview/static/icons/README.md] for details.
+The global CSS is organized into multiple CSS files in [`frontend/src/styles`](./frontend/src/styles) that are loaded in [`frontend/src/main.tsx`](./frontend/src/main.tsx).
+Consult each one for role and documentation.
+[`utility.css`](./frontend/src/styles/utility.css) should contain all the classes you need for components.
+Styles specific to one component go in a CSS module next to it.
 
 ## Adding new styles
 
