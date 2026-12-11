@@ -1,14 +1,12 @@
 import threading
-import time
 from collections.abc import Callable
 from io import StringIO
-from typing import Any
-from unittest import mock
 
+import pglock
 import pytest
 from django.conf import settings
 from django.core.management import call_command
-from django.db import close_old_connections
+from django.db import OperationalError, close_old_connections, connection, transaction
 
 from shared.listeners.package_clustering import (
     cluster_after_evaluation,
@@ -21,7 +19,7 @@ from shared.models.nix_evaluation import (
     NixpkgsBranch,
 )
 from shared.models.package import Package, PackageAttrpath, PackageDerivation
-from shared.package_clustering import cluster_packages, package_from_attrs
+from shared.package_clustering import cluster_packages
 
 
 def test_attrpath_match(
@@ -480,57 +478,44 @@ def test_concurrent_clustering_is_safe(
 
 
 @pytest.mark.django_db(transaction=True)
-def test_concurrent_attrpath_consistency(
+def test_clustering_waits_for_concurrent_clustering(
     evaluation: NixEvaluation,
     make_drv: Callable[..., NixDerivation],
 ) -> None:
     """
-    Two threads clustering different derivations that share an attrpath but resolve to different packages must end up with the attrpath registration and the derivation link pointing at the same package.
+    Clustering does not proceed while another transaction is clustering.
     """
-    # Same attribute, different pname so the threads target different `(pname, homepage)` and would create distinct packages if not serialized.
-    # If pname matched, the `(pname, homepage)` lock would serialize them and the invariant would hold trivially.
-    drv_a = make_drv(pname="alpha", attribute="shared")
-    drv_b = make_drv(pname="beta", attribute="shared")
+    drv = make_drv()
+    locked = threading.Event()
+    release = threading.Event()
 
-    at_barrier = threading.Barrier(2)
-    errors: list[Exception] = []
-
-    original = package_from_attrs
-
-    def with_sleep(*args: Any, **kwargs: Any) -> Any:
-        # For a test that fails before the fix and passes after, we don't have anything specific to block on:
-        # - If we block on anything inside the critical section, a concurrent thread locking before it will deadlock.
-        # - Before implementing the locking point, there's nothing to block on.
-        # Assume that the machine executing the test is fast enough for this to be a reasonable duration!
-        time.sleep(0.2)
-        return original(*args, **kwargs)
-
-    def run(pk: int, wait_in_critical_section: bool = False) -> None:
+    def hold_lock() -> None:
         try:
-            at_barrier.wait()
-            with mock.patch(
-                "shared.package_clustering.package_from_attrs",
-                new=with_sleep if wait_in_critical_section else original,
-            ):
-                cluster_packages(NixDerivation.objects.filter(pk=pk))
-        except Exception as exc:
-            errors.append(exc)
+            with transaction.atomic():
+                pglock.advisory("package-clustering", xact=True).acquire()
+                locked.set()
+                release.wait()
         finally:
-            close_old_connections()
+            connection.close()
 
-    t1 = threading.Thread(target=run, args=(drv_a.pk,))
-    t2 = threading.Thread(target=run, args=(drv_b.pk,))
-    t1.start()
-    t2.start()
-    t1.join()
-    t2.join()
+    holder = threading.Thread(target=hold_lock)
+    holder.start()
+    try:
+        assert locked.wait(timeout=10)
+        with connection.cursor() as cursor:
+            cursor.execute("SET lock_timeout = '100ms'")
 
-    assert not errors, f"concurrent clustering raised: {errors}"
+        try:
+            with pytest.raises(OperationalError):
+                cluster_packages(NixDerivation.objects.filter(pk=drv.pk))
+        finally:
+            with connection.cursor() as cursor:
+                cursor.execute("RESET lock_timeout")
+    finally:
+        release.set()
+        holder.join()
 
-    # Whichever thread won, the attrpath and both derivation links must point at the same package.
-    pkg = PackageAttrpath.objects.get(attrpath="shared").package
-    assert PackageDerivation.objects.get(derivation=drv_a).package == pkg
-    assert PackageDerivation.objects.get(derivation=drv_b).package == pkg
+    assert not PackageDerivation.objects.exists()
 
 
 @pytest.mark.django_db(transaction=True)
@@ -539,7 +524,7 @@ def test_concurrent_name_homepage_creates_one_package(
 ) -> None:
     """
     Two threads clustering derivations with different attrpaths but the same `(pname, homepage)` must end up in one package.
-    Without a uniqueness constraint, only locking on `(pname, homepage)` prevents both from creating it.
+    Without a uniqueness constraint, only the clustering lock prevents both from creating it.
     """
     drv_a = make_drv(pname="foo", attribute="foo", homepage="https://foo.com")
     drv_b = make_drv(pname="foo", attribute="fooAlias", homepage="https://foo.com")
@@ -547,20 +532,10 @@ def test_concurrent_name_homepage_creates_one_package(
     at_barrier = threading.Barrier(2)
     errors: list[Exception] = []
 
-    original = package_from_attrs
-
-    def with_sleep(*args: Any, **kwargs: Any) -> Any:
-        # Widen the window between lookup and creation, see `test_concurrent_attrpath_consistency`.
-        time.sleep(0.2)
-        return original(*args, **kwargs)
-
     def run(pk: int) -> None:
         try:
             at_barrier.wait()
-            with mock.patch(
-                "shared.package_clustering.package_from_attrs", new=with_sleep
-            ):
-                cluster_packages(NixDerivation.objects.filter(pk=pk))
+            cluster_packages(NixDerivation.objects.filter(pk=pk))
         except Exception as exc:
             errors.append(exc)
         finally:
