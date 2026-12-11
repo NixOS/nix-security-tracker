@@ -18,11 +18,11 @@ from django.db import models, transaction
 from django.db.models import (
     Case,
     IntegerField,
+    Min,
     Q,
     Value,
     When,
 )
-from django.db.models.lookups import GreaterThanOrEqual
 
 from shared.channels import NewContainer
 from shared.models.cve import Container
@@ -222,9 +222,16 @@ def _cpe_vendor_product_pairs(
 
 
 def name_match(term: str, min_similarity: float) -> Q:
-    return Q(name__icontains=term) & Q(
-        GreaterThanOrEqual(TrigramWordSimilarity(Value(term), "name"), min_similarity)
+    # Many derivations share a name, so each distinct name is scored once.
+    # Wrapping the name in an aggregate keeps the score from being computed per row.
+    similar_names = (
+        NixDerivation.objects.filter(name__icontains=term)
+        .values("name")
+        .alias(similarity=TrigramWordSimilarity(Value(term), Min("name")))
+        .filter(similarity__gte=min_similarity)
+        .values("name")
     )
+    return Q(name__icontains=term) & Q(name__in=similar_names)
 
 
 @dataclass
