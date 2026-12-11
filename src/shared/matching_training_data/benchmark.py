@@ -280,6 +280,13 @@ def score_proposal(
     outcome_rejection = (
         new_match.rejection.reason if new_match.rejection is not None else None
     )
+    # NOTE(@florentc): Proposals with too many matches used to be rejected with this reason, which archived labels still carry.
+    if (
+        new_match.too_many_matches is not None
+        and original.rejection_reason
+        == CVEDerivationClusterProposal.RejectionReason.MAX_MATCHES_EXCEEDED
+    ):
+        outcome_rejection = original.rejection_reason
 
     true_positives = len(proposed & kept)
     false_positives = len(proposed & reviewed - kept)

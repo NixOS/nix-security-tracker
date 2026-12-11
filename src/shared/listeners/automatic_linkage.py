@@ -39,9 +39,12 @@ logger = logging.getLogger(__name__)
 @dataclass
 class Rejection:
     reason: CVEDerivationClusterProposal.RejectionReason
-    # Populated when match limit exceeded
-    match_count: int = 0
-    max_matches_limit: int = 0
+
+
+@dataclass
+class TooManyMatches:
+    count: int
+    limit: int
 
 
 @dataclass
@@ -51,11 +54,13 @@ class LinkageOutcome:
 
     - rejection=None      no rejection; derivations holds links to attach
     - rejection set       container warrants a rejected proposal
+    - too_many_matches set  more candidates than the limit; the proposal stays untriaged without links
     - derivations=None    no links should be attached
     - derivations=non-empty  links to attach
     """
 
     rejection: Rejection | None = None
+    too_many_matches: TooManyMatches | None = None
     derivations: models.QuerySet | None = field(default=None)
 
 
@@ -108,16 +113,15 @@ def resolve_linkage_candidates(container: Container) -> LinkageOutcome:
 
     if candidates.count > settings.MAX_MATCHES:
         logger.info(
-            "Container for '%s' exceeds MAX_MATCHES (%d > %d), rejecting without match.",
+            "Container for '%s' exceeds MAX_MATCHES (%d > %d), keeping without match.",
             container.cve,
             candidates.count,
             settings.MAX_MATCHES,
         )
         return LinkageOutcome(
-            rejection=Rejection(
-                reason=CVEDerivationClusterProposal.RejectionReason.MAX_MATCHES_EXCEEDED,
-                match_count=candidates.count,
-                max_matches_limit=settings.MAX_MATCHES,
+            too_many_matches=TooManyMatches(
+                count=candidates.count,
+                limit=settings.MAX_MATCHES,
             ),
         )
 
@@ -350,11 +354,11 @@ def build_new_links(container: Container) -> bool:
                 else CVEDerivationClusterProposal.Status.PENDING
             ),
             rejection_reason=outcome.rejection.reason if outcome.rejection else None,
-            rejection_match_count=outcome.rejection.match_count or None
-            if outcome.rejection
+            too_many_matches_count=outcome.too_many_matches.count
+            if outcome.too_many_matches
             else None,
-            rejection_max_matches_limit=outcome.rejection.max_matches_limit or None
-            if outcome.rejection
+            too_many_matches_limit=outcome.too_many_matches.limit
+            if outcome.too_many_matches
             else None,
             algorithm_version=CVEDerivationClusterProposal.CURRENT_ALGORITHM_VERSION,
         )
@@ -384,24 +388,22 @@ def refresh_suggestion_derivation_links(
 
     outcome = resolve_linkage_candidates(container)
 
-    update_fields = ["algorithm_version"]
+    update_fields = [
+        "algorithm_version",
+        "too_many_matches_count",
+        "too_many_matches_limit",
+    ]
     suggestion.algorithm_version = (
         CVEDerivationClusterProposal.CURRENT_ALGORITHM_VERSION
     )
+    too_many = outcome.too_many_matches
+    suggestion.too_many_matches_count = too_many.count if too_many else None
+    suggestion.too_many_matches_limit = too_many.limit if too_many else None
 
     if outcome.rejection is not None:
         suggestion.status = CVEDerivationClusterProposal.Status.REJECTED
         suggestion.rejection_reason = outcome.rejection.reason
-        suggestion.rejection_match_count = outcome.rejection.match_count or None
-        suggestion.rejection_max_matches_limit = (
-            outcome.rejection.max_matches_limit or None
-        )
-        update_fields += [
-            "status",
-            "rejection_reason",
-            "rejection_match_count",
-            "rejection_max_matches_limit",
-        ]
+        update_fields += ["status", "rejection_reason"]
 
     with pghistory.context(system=True):
         suggestion.save(update_fields=update_fields)
@@ -431,9 +433,10 @@ def refresh_suggestion_derivation_links(
                 )
 
     logger.info(
-        "Refreshed derivation links for suggestion %d (rejection_reason=%s, derivations=%s).",
+        "Refreshed derivation links for suggestion %d (rejection_reason=%s, too_many_matches=%s, derivations=%s).",
         suggestion.pk,
         outcome.rejection.reason if outcome.rejection else None,
+        too_many is not None,
         outcome.derivations.count() if outcome.derivations is not None else 0,
     )
 

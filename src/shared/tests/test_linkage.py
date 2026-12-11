@@ -230,7 +230,7 @@ def test_exclusively_hosted_service_creates_rejected_proposal(
 
 
 @override_settings(MAX_MATCHES=1)
-def test_max_matches_exceeded_creates_rejected_proposal(
+def test_too_many_matches_creates_untriaged_proposal(
     make_container: Callable[..., Container],
     make_drv: Callable[..., NixDerivation],
 ) -> None:
@@ -240,14 +240,12 @@ def test_max_matches_exceeded_creates_rejected_proposal(
 
     assert build_new_links(container) is True
     proposal = CVEDerivationClusterProposal.objects.get(cve=container.cve)
-    assert proposal.status == CVEDerivationClusterProposal.Status.REJECTED
-    assert (
-        proposal.rejection_reason
-        == CVEDerivationClusterProposal.RejectionReason.MAX_MATCHES_EXCEEDED
-    )
+    assert proposal.status == CVEDerivationClusterProposal.Status.PENDING
+    assert proposal.rejection_reason is None
     assert proposal.derivations.count() == 0
-    assert proposal.rejection_match_count == 2
-    assert proposal.rejection_max_matches_limit == 1
+    assert proposal.too_many_matches
+    assert proposal.too_many_matches_count == 2
+    assert proposal.too_many_matches_limit == 1
 
 
 def test_hardware_cpe_produces_no_match(
@@ -612,13 +610,21 @@ def test_refresh_suggestion_rejected_when_package_gone(
 
 
 @override_settings(MAX_MATCHES=1)
-def test_refresh_suggestion_rejected_when_too_many_matches(
+@pytest.mark.parametrize(
+    "status",
+    [
+        CVEDerivationClusterProposal.Status.PENDING,
+        CVEDerivationClusterProposal.Status.ACCEPTED,
+    ],
+)
+def test_refresh_suggestion_kept_when_too_many_matches(
     cve: Container,
     make_evaluation: Callable[..., NixEvaluation],
     make_drv: Callable[..., NixDerivation],
     make_suggestion: Callable[..., CVEDerivationClusterProposal],
+    status: CVEDerivationClusterProposal.Status,
 ) -> None:
-    """When matches exceed MAX_MATCHES the suggestion is rejected with MAX_MATCHES_EXCEEDED."""
+    """When matches exceed MAX_MATCHES the suggestion keeps its status and loses its matched links."""
     old_eval = make_evaluation()
     new_eval = make_evaluation()
 
@@ -627,17 +633,40 @@ def test_refresh_suggestion_rejected_when_too_many_matches(
     make_drv(pname="foo", evaluation=new_eval)
 
     suggestion = make_suggestion(
-        container=cve, drvs={old_drv: ProvenanceFlags.PACKAGE_NAME_MATCH}
+        container=cve,
+        drvs={old_drv: ProvenanceFlags.PACKAGE_NAME_MATCH},
+        status=status,
     )
 
     refresh_suggestion_derivation_links(suggestion)
 
     suggestion.refresh_from_db()
-    assert suggestion.status == CVEDerivationClusterProposal.Status.REJECTED
-    assert (
-        suggestion.rejection_reason
-        == CVEDerivationClusterProposal.RejectionReason.MAX_MATCHES_EXCEEDED
+    assert suggestion.status == status
+    assert suggestion.rejection_reason is None
+    assert suggestion.too_many_matches_count == 2
+    assert suggestion.too_many_matches_limit == 1
+    assert not suggestion.derivations.exists()
+
+
+@override_settings(MAX_MATCHES=1)
+def test_refresh_suggestion_under_the_limit_again_links_matches(
+    cve: Container,
+    make_evaluation: Callable[..., NixEvaluation],
+    make_drv: Callable[..., NixDerivation],
+    make_suggestion: Callable[..., CVEDerivationClusterProposal],
+) -> None:
+    new_drv = make_drv(pname="foo", evaluation=make_evaluation())
+    suggestion = make_suggestion(
+        container=cve, drvs={}, too_many_matches_count=2, too_many_matches_limit=1
     )
+
+    refresh_suggestion_derivation_links(suggestion)
+
+    suggestion.refresh_from_db()
+    assert suggestion.status == CVEDerivationClusterProposal.Status.PENDING
+    assert not suggestion.too_many_matches
+    assert suggestion.too_many_matches_limit is None
+    assert list(suggestion.derivations.all()) == [new_drv]
 
 
 def test_refresh_suggestion_rejected_when_derivation_has_known_vulnerability(

@@ -462,9 +462,11 @@ class CVEDerivationClusterProposal(TimeStampMixin):
             "hardware_only_cpe",
             _("hardware only"),
         )
+        # NOTE(@florentc): Suggestions with too many matches now stay untriaged.
+        # This reason only remains on suggestions dismissed automatically before that.
         MAX_MATCHES_EXCEEDED = (
             "max_matches_exceeded",
-            _("max. allowed matches exceeded"),
+            _("max. allowed matches exceeded (archived)"),
         )
         KNOWN_VULNERABILITY = (
             "known_vulnerability",
@@ -481,7 +483,7 @@ class CVEDerivationClusterProposal(TimeStampMixin):
 
     @classproperty
     def CURRENT_ALGORITHM_VERSION(cls) -> int:  # noqa: N802
-        return 2
+        return 3
 
     cached: "shared.models.cached.CachedSuggestions"
 
@@ -529,13 +531,18 @@ class CVEDerivationClusterProposal(TimeStampMixin):
         help_text=_("Reason for rejection (automatic or manual)"),
     )
 
-    rejection_match_count = models.PositiveIntegerField(null=True, blank=True)
-    rejection_max_matches_limit = models.PositiveIntegerField(null=True, blank=True)
+    # Set only when the matcher last found more derivations than the limit, so it linked none.
+    too_many_matches_count = models.PositiveIntegerField(null=True, blank=True)
+    too_many_matches_limit = models.PositiveIntegerField(null=True, blank=True)
 
     algorithm_version = models.IntegerField(
         default=0,
         help_text=_("Version of the matching algorithm that generated this proposal"),
     )
+
+    @property
+    def too_many_matches(self) -> bool:
+        return self.too_many_matches_count is not None
 
     @property
     def is_frozen(self) -> bool:
@@ -1290,30 +1297,10 @@ class CVEDerivationClusterProposal(TimeStampMixin):
                         "rejection_reason": "Rejecting a suggestion requires a reason or a comment"
                     }
                 )
-            elif self.rejection_reason == self.RejectionReason.MAX_MATCHES_EXCEEDED:
-                if (
-                    self.rejection_match_count is not None
-                    and self.rejection_max_matches_limit is not None
-                ):
-                    pass
-                elif (
-                    self.rejection_match_count is None
-                    and self.rejection_max_matches_limit is None
-                ):
-                    raise ValidationError(
-                        {
-                            "rejection_reason": "MAX_MATCHES_EXCEEDED requires match count and limit"
-                        }
-                    )
-                else:
-                    raise ValidationError(
-                        {
-                            "rejection_reason": "MAX_MATCHES_EXCEEDED requires both match count and limit"
-                        }
-                    )
             elif self.rejection_reason in (
                 None,  # when comment is set
                 self.RejectionReason.EXCLUSIVELY_HOSTED_SERVICE,
+                self.RejectionReason.MAX_MATCHES_EXCEEDED,
                 self.RejectionReason.NOT_IN_NIXPKGS,
                 self.RejectionReason.HARDWARE_ONLY_CPE,
                 self.RejectionReason.KNOWN_VULNERABILITY,
@@ -1331,6 +1318,14 @@ class CVEDerivationClusterProposal(TimeStampMixin):
                         "rejection_reason": "Cannot set rejection reason on suggeston that is not rejected"
                     }
                 )
+        if (self.too_many_matches_count is None) != (
+            self.too_many_matches_limit is None
+        ):
+            raise ValidationError(
+                {
+                    "too_many_matches_count": "Too many matches requires both the match count and the limit"
+                }
+            )
         if self.in_issue_draft and self.status != SuggestionStatus.ACCEPTED:
             raise ValidationError(
                 {
