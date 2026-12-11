@@ -19,7 +19,6 @@ from rest_framework import serializers
 
 from shared import models
 from shared.evaluation import DerivationKey, derivation_as_key
-from shared.package_clustering import cluster_packages
 
 # 2: Links of manually added packages, with the `MANUAL` provenance flag.
 SCHEMA_VERSION = 2
@@ -65,6 +64,14 @@ def ensure_benchmark_evaluation() -> models.NixEvaluation:
         )
         evaluation.on_branches.add(release_branch)
     return evaluation
+
+
+def ensure_training_organization() -> models.Organization:
+    organization, _ = models.Organization.objects.get_or_create(
+        uuid=TRAINING_ORG_UUID,
+        defaults={"short_name": "training-data"},
+    )
+    return organization
 
 
 def pick_first_container(
@@ -322,7 +329,7 @@ class CVEDerivationClusterProposal(serializers.ModelSerializer):
             "ignored_packages": self.get_ignored_packages(instance),
         }
 
-    @transaction.atomic
+    @transaction.atomic(savepoint=False)
     def create(
         self, validated_data: dict[str, Any]
     ) -> models.CVEDerivationClusterProposal:
@@ -331,7 +338,9 @@ class CVEDerivationClusterProposal(serializers.ModelSerializer):
 
         Idempotent per ``cve_id``: any existing CVE with that id is replaced.
         """
-        evaluation = ensure_benchmark_evaluation()
+        evaluation = (
+            validated_data.pop("evaluation", None) or ensure_benchmark_evaluation()
+        )
         validated_data.pop("schema_version")
         cve_id = validated_data.pop("cve_id")
         container_data = validated_data.pop("container")
@@ -339,10 +348,7 @@ class CVEDerivationClusterProposal(serializers.ModelSerializer):
         overlays_data = validated_data.pop("package_overlays", [])
 
         models.CveRecord.objects.filter(cve_id=cve_id).delete()
-        org, _ = models.Organization.objects.get_or_create(
-            uuid=TRAINING_ORG_UUID,
-            defaults={"short_name": "training-data"},
-        )
+        org = validated_data.pop("organization", None) or ensure_training_organization()
 
         cve = models.CveRecord.objects.create(cve_id=cve_id, assigner=org)
         container = models.Container.objects.create(
@@ -351,25 +357,41 @@ class CVEDerivationClusterProposal(serializers.ModelSerializer):
             title=f"Training data for {cve_id}",
         )
 
-        tag_objs = []
-        for value in container_data.get("tags") or []:
-            tag, _ = models.Tag.objects.get_or_create(value=value)
-            tag_objs.append(tag)
-        if tag_objs:
-            container.tags.set(tag_objs)
+        tag_values = set(container_data.get("tags") or [])
+        tags = models.Tag.objects.filter(value__in=tag_values)
+        new_tags = models.Tag.objects.bulk_create(
+            models.Tag(value=value)
+            for value in tag_values - {tag.value for tag in tags}
+        )
+        container.tags.add(*tags, *new_tags)
 
-        for affected_data in container_data.get("affected") or []:
-            affected = models.AffectedProduct.objects.create(
-                vendor=affected_data.get("vendor"),
-                product=affected_data.get("product"),
-                package_name=affected_data.get("package_name"),
+        affected_data = container_data.get("affected") or []
+        affected = models.AffectedProduct.objects.bulk_create(
+            models.AffectedProduct(
+                vendor=data.get("vendor"),
+                product=data.get("product"),
+                package_name=data.get("package_name"),
             )
-            for cpe_name in affected_data.get("cpes") or []:
-                cpe, _ = models.Cpe.objects.get_or_create(name=cpe_name)
-                affected.cpes.add(cpe)
-            container.affected.add(affected)
+            for data in affected_data
+        )
+        container.affected.add(*affected)
+
+        cpe_names = {name for data in affected_data for name in data.get("cpes") or []}
+        cpes = models.Cpe.objects.filter(name__in=cpe_names)
+        new_cpes = models.Cpe.objects.bulk_create(
+            models.Cpe(name=name) for name in cpe_names - {cpe.name for cpe in cpes}
+        )
+        cpe_by_name = {cpe.name: cpe for cpe in [*cpes, *new_cpes]}
+        models.AffectedProduct.cpes.through.objects.bulk_create(
+            models.AffectedProduct.cpes.through(
+                affectedproduct=product, cpe=cpe_by_name[name]
+            )
+            for product, data in zip(affected, affected_data)
+            for name in set(data.get("cpes") or [])
+        )
 
         by_fingerprint: dict[DerivationKey, models.NixDerivation] = {}
+        metas: list[models.NixDerivationMeta] = []
         for link_data in links_data:
             drv_data = link_data["derivation"]
             attribute = drv_data["attribute"]
@@ -387,7 +409,7 @@ class CVEDerivationClusterProposal(serializers.ModelSerializer):
                 meta_name=name,
             )
             if key not in by_fingerprint:
-                meta = models.NixDerivationMeta.objects.create(
+                meta = models.NixDerivationMeta(
                     description="Imported training derivation",
                     homepage=None,
                     insecure=False,
@@ -399,7 +421,8 @@ class CVEDerivationClusterProposal(serializers.ModelSerializer):
                         drv_data.get("known_vulnerabilities") or []
                     ),
                 )
-                by_fingerprint[key] = models.NixDerivation.objects.create(
+                metas.append(meta)
+                by_fingerprint[key] = models.NixDerivation(
                     attribute=attribute,
                     derivation_path=drv_path,
                     name=name,
@@ -407,6 +430,8 @@ class CVEDerivationClusterProposal(serializers.ModelSerializer):
                     system=system,
                     parent_evaluation=evaluation,
                 )
+        models.NixDerivationMeta.objects.bulk_create(metas)
+        models.NixDerivation.objects.bulk_create(by_fingerprint.values())
 
         proposal = models.CVEDerivationClusterProposal.objects.create(
             cve=cve,
@@ -446,18 +471,13 @@ class CVEDerivationClusterProposal(serializers.ModelSerializer):
             for derivation, flags in flags_by_derivation.items()
         )
 
-        # Overlays refer to packages, so the imported derivations need to be
-        # clustered into packages first, as it happens on evaluation ingestion.
-        cluster_packages(
-            models.NixDerivation.objects.filter(
-                pk__in=[drv.pk for drv in by_fingerprint.values()]
-            )
-        )
-        for overlay in overlays_data:
-            models.PackageOverlay.objects.create(
+        models.PackageOverlay.objects.bulk_create(
+            models.PackageOverlay(
                 suggestion=proposal,
                 package_attribute=overlay["package_attribute"],
                 type=overlay["type"],
             )
+            for overlay in overlays_data
+        )
 
         return proposal
