@@ -596,7 +596,9 @@ def test_tally_only_does_not_run_the_matcher(
     def fail(*args: Any, **kwargs: Any) -> None:
         raise AssertionError("matcher ran")
 
-    monkeypatch.setattr("shared.management.commands.benchmark_matching.rematch", fail)
+    monkeypatch.setattr(
+        "shared.management.commands.benchmark_matching.rematch_batch", fail
+    )
     monkeypatch.setattr(
         "shared.matching_training_data.benchmark.resolve_linkage_candidates", fail
     )

@@ -185,7 +185,7 @@ def test_export_import_export_roundtrip(
 
     imported_container = imported.cve.container.first()
     assert imported_container is not None
-    outcome = resolve_linkage_candidates(imported_container)
+    outcome = resolve_linkage_candidates([imported_container])[imported_container]
     assert outcome is not None
 
 
@@ -249,7 +249,7 @@ def test_export_import_auto_reject_without_links(
 
     imported_container = imported.cve.container.first()
     assert imported_container is not None
-    outcome = resolve_linkage_candidates(imported_container)
+    outcome = resolve_linkage_candidates([imported_container])[imported_container]
     assert outcome.rejection is not None
     assert (
         outcome.rejection.reason

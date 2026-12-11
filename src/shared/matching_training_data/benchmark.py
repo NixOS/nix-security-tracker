@@ -239,10 +239,20 @@ def rematch(original: CVEDerivationClusterProposal) -> LinkageOutcome:
     """
     Re-run the matcher on the CVE container from a curated training match.
     """
-    container = pick_first_container(original)
-    if container is None:
-        return LinkageOutcome()
-    return resolve_linkage_candidates(container)
+    return rematch_batch([original])[original]
+
+
+def rematch_batch(
+    originals: Iterable[CVEDerivationClusterProposal],
+) -> dict[CVEDerivationClusterProposal, LinkageOutcome]:
+    containers = {original: pick_first_container(original) for original in originals}
+    outcomes = resolve_linkage_candidates(
+        [container for container in containers.values() if container is not None]
+    )
+    return {
+        original: outcomes[container] if container is not None else LinkageOutcome()
+        for original, container in containers.items()
+    }
 
 
 def score_proposal(
@@ -267,7 +277,7 @@ def score_proposal(
         )
     }
     proposed: set[DerivationKey] = set()
-    if new_match.derivations:
+    if new_match.provenance:
         proposed = {
             derivation_as_key(
                 drv_path=drv.derivation_path,
@@ -275,7 +285,7 @@ def score_proposal(
                 name=drv.name,
                 meta_name=drv.metadata.name if drv.metadata is not None else None,
             )
-            for drv in new_match.derivations
+            for drv in new_match.provenance
         }
     outcome_rejection = (
         new_match.rejection.reason if new_match.rejection is not None else None
