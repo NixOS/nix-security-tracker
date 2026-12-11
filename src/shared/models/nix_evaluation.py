@@ -294,7 +294,7 @@ class NixEvaluation(TimeStampMixin):
     @property
     def is_on_tracking_branch(self) -> bool:
         """Whether this evaluation is on the tracking branch."""
-        return self.on_branches.filter(name=settings.TRACKING_BRANCH).exists()
+        return any(b.name == settings.TRACKING_BRANCH for b in self.on_branches.all())
 
     class Meta:  # type: ignore[override]
         constraints = [

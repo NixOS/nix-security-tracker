@@ -2,24 +2,38 @@ import logging
 import re
 import urllib.parse
 from collections import defaultdict
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 from itertools import chain
 from typing import Any, overload
 
-from django.db.models import Case, IntegerField, Prefetch, Q, When
+from django.db import transaction
+from django.db.models import Prefetch
 from pydantic import BaseModel, field_serializer
 
 from shared.models import NixDerivation, NixMaintainer
 from shared.models.cached import CachedSuggestions
-from shared.models.cve import AffectedProduct, Metric, Reference, Version
+from shared.models.cve import (
+    AffectedProduct,
+    Container,
+    Cpe,
+    CveRecord,
+    Description,
+    Reference,
+    Tag,
+    Version,
+)
 from shared.models.linkage import (
     CVEDerivationClusterProposal,
+    DerivationClusterProposalLink,
     MaintainerOverlay,
     PackageOverlay,
     ReferenceUrlOverlay,
 )
+from shared.models.nix_evaluation import NixpkgsBranch
 from shared.models.package import Package as PackageModel
 
 logger = logging.getLogger(__name__)
@@ -169,20 +183,41 @@ def categorize_packages(
     }
 
 
-def linked_derivations(suggestion: CVEDerivationClusterProposal) -> list[NixDerivation]:
+def linked_derivations(
+    suggestions: Iterable[CVEDerivationClusterProposal],
+) -> dict[int, list[NixDerivation]]:
     """
-    The derivations linked to the suggestion, those the matcher found and those users added, ready for caching.
+    The derivations linked to each suggestion, those the matcher found and those users added, ready for caching.
     """
-    return list(
-        suggestion.derivations.select_related(
-            "metadata",
-            "package_link__package",
-            "parent_evaluation",
+    derivations: dict[int, list[NixDerivation]] = defaultdict(list)
+    for link in (
+        DerivationClusterProposalLink.objects.filter(
+            proposal__in=[s.pk for s in suggestions]
+        )
+        .select_related(
+            "derivation__metadata",
+            "derivation__package_link__package",
+            "derivation__parent_evaluation",
+        )
+        .only(
+            "proposal",
+            "derivation__attribute",
+            "derivation__name",
+            "derivation__metadata__description",
+            "derivation__metadata__position",
+            "derivation__package_link__package__name",
+            "derivation__package_link__package__homepage",
+            "derivation__package_link__package__description",
+            "derivation__parent_evaluation__commit_sha1",
+            "derivation__parent_evaluation__updated_at",
         )
         .prefetch_related(
-            "parent_evaluation__on_branches",
             Prefetch(
-                "metadata__maintainers",
+                "derivation__parent_evaluation__on_branches",
+                queryset=NixpkgsBranch.objects.only("name"),
+            ),
+            Prefetch(
+                "derivation__metadata__maintainers",
                 queryset=NixMaintainer.objects.distinct(),
                 to_attr="prefetched_maintainers",
             ),
@@ -190,14 +225,16 @@ def linked_derivations(suggestion: CVEDerivationClusterProposal) -> list[NixDeri
         # Oldest first, primary key is tie breaker.
         # That way the most recent information will end up being displayed.
         # Sorting in the database is surely faster than conditional update in Python, since there's a low limit of `settings.MAX_MATCHES`
-        .order_by("parent_evaluation__updated_at", "pk")
-    )
+        .order_by("derivation__parent_evaluation__updated_at", "derivation__pk")
+    ):
+        derivations[link.proposal_id].append(link.derivation)
+    return derivations
 
 
 def suggestion_packages(
-    suggestion: CVEDerivationClusterProposal,
     version_constraints: list[Version],
     derivations: list[NixDerivation],
+    package_overlays: Iterable[PackageOverlay],
 ) -> dict[str, CachedSuggestion.StatusPackage]:
     """
     The suggestion's packages from its linked `derivations`, with their status.
@@ -205,25 +242,22 @@ def suggestion_packages(
     An added package that is in no tracked channel has no links, and is left out.
     """
     return categorize_packages(
-        channel_structure(version_constraints, derivations),
-        # Not `suggestion.package_overlays.all()`, which could return stale prefetched overlays.
-        PackageOverlay.objects.filter(suggestion=suggestion),
+        channel_structure(version_constraints, derivations), package_overlays
     )
 
 
 def unavailable_packages(
-    suggestion: CVEDerivationClusterProposal,
+    package_overlays: Iterable[PackageOverlay],
     packages: Mapping[str, CachedSuggestion.StatusPackage],
 ) -> list[str]:
     """
     The attributes of the suggestion's packages added by hand that are not among its `packages`, since they are in no tracked channel.
     """
     return sorted(
-        PackageOverlay.objects.filter(
-            suggestion=suggestion, type=PackageOverlay.Type.ADDITIONAL
-        )
-        .exclude(package_attribute__in=packages.keys())
-        .values_list("package_attribute", flat=True)
+        o.package_attribute
+        for o in package_overlays
+        if o.type == PackageOverlay.Type.ADDITIONAL
+        and o.package_attribute not in packages
     )
 
 
@@ -271,34 +305,157 @@ def to_dict(instance: Any) -> dict[str, Any]:
 
 
 def cache_suggestion(suggestion: CVEDerivationClusterProposal) -> None:
+    cache_suggestions([suggestion])
+
+
+@dataclass(frozen=True)
+class SuggestionLock:
+    pks: frozenset[int]
+
+
+@contextmanager
+def lock_suggestions(
+    suggestions: Sequence[CVEDerivationClusterProposal],
+) -> Iterator[SuggestionLock]:
+    """
+    Hold the row locks of these suggestions until the end of the transaction.
+    Nobody else can write their cache entries meanwhile, not even entries that don't exist yet.
+    Rows are locked in primary key order, so concurrent writers can't deadlock on each other.
+    """
+    pks = sorted({s.pk for s in suggestions})
+    with transaction.atomic():
+        list(
+            CVEDerivationClusterProposal.objects.select_for_update()
+            .filter(pk__in=pks)
+            .order_by("pk")
+            .values_list("pk", flat=True)
+        )
+        yield SuggestionLock(frozenset(pks))
+
+
+def cache_suggestions(suggestions: Sequence[CVEDerivationClusterProposal]) -> None:
+    with lock_suggestions(suggestions) as lock:
+        cve_pks = {s.cve_id for s in suggestions}
+        cve_ids = dict(
+            CveRecord.objects.filter(pk__in=cve_pks).values_list("pk", "cve_id")
+        )
+        containers: dict[int, list[Container]] = defaultdict(list)
+        for container in (
+            Container.objects.filter(cve__in=cve_pks)
+            .only("cve", "title")
+            .prefetch_related(
+                Prefetch("descriptions", queryset=Description.objects.only("value")),
+                Prefetch(
+                    "affected",
+                    queryset=AffectedProduct.objects.only("package_name", "product"),
+                ),
+                Prefetch(
+                    "affected__versions",
+                    queryset=Version.objects.only(
+                        "status", "version", "less_than", "less_equal"
+                    ),
+                ),
+                Prefetch("affected__cpes", queryset=Cpe.objects.only("name")),
+                "metrics",
+                Prefetch("references", queryset=Reference.objects.only("url", "name")),
+                Prefetch("references__tags", queryset=Tag.objects.only("value")),
+            )
+        ):
+            containers[container.cve_id].append(container)
+
+        from shared.package_clustering import cluster_packages
+
+        # Cluster derivations not yet linked to a package, so their attributes can be grouped by package.
+        # Most of the time this is a cheap noop, since clustering happens on evaluation and on linkage.
+        cluster_packages(
+            NixDerivation.objects.filter(
+                cve_links_proposals__in=suggestions, package_link__isnull=True
+            )
+        )
+        derivations = linked_derivations(suggestions)
+
+        package_overlays: dict[int, list[PackageOverlay]] = defaultdict(list)
+        for overlay in PackageOverlay.objects.filter(suggestion__in=suggestions):
+            package_overlays[overlay.suggestion_id].append(overlay)
+        maintainer_overlays: dict[int, list[MaintainerOverlay]] = defaultdict(list)
+        for overlay in MaintainerOverlay.objects.filter(
+            suggestion__in=suggestions
+        ).select_related("maintainer"):
+            maintainer_overlays[overlay.suggestion_id].append(overlay)
+        reference_url_overlays: dict[int, list[ReferenceUrlOverlay]] = defaultdict(list)
+        for overlay in ReferenceUrlOverlay.objects.filter(suggestion__in=suggestions):
+            reference_url_overlays[overlay.suggestion_id].append(overlay)
+
+        cached = []
+        for suggestion in suggestions:
+            payload = build_cached_suggestion(
+                suggestion,
+                cve_ids[suggestion.cve_id],
+                containers[suggestion.cve_id],
+                derivations[suggestion.pk],
+                package_overlays[suggestion.pk],
+                maintainer_overlays[suggestion.pk],
+                reference_url_overlays[suggestion.pk],
+                lock,
+            )
+            if payload is not None:
+                cached.append(
+                    CachedSuggestions(
+                        proposal_id=suggestion.pk,
+                        payload=payload.model_dump(mode="json"),
+                        schema_version=CachedSuggestions.CURRENT_SCHEMA_VERSION,
+                    )
+                )
+
+        existing = set(
+            CachedSuggestions.objects.filter(
+                proposal_id__in=[c.proposal_id for c in cached]
+            ).values_list("proposal_id", flat=True)
+        )
+        CachedSuggestions.objects.bulk_create(
+            cached,
+            update_conflicts=True,
+            unique_fields=["proposal"],
+            update_fields=["payload", "schema_version", "updated_at"],
+        )
+
+    for c in cached:
+        if c.proposal_id in existing:
+            logger.info("CVE '%s' suggestion cache updated", c.payload["cve_id"])
+        else:
+            logger.info(
+                "CVE '%s' suggestion cached for the first time", c.payload["cve_id"]
+            )
+
+
+def build_cached_suggestion(
+    suggestion: CVEDerivationClusterProposal,
+    cve_id: str,
+    containers: list[Container],
+    derivations: list[NixDerivation],
+    package_overlays: list[PackageOverlay],
+    maintainer_overlays: list[MaintainerOverlay],
+    reference_url_overlays: list[ReferenceUrlOverlay],
+    lock: SuggestionLock,
+) -> CachedSuggestion | None:
+    assert suggestion.pk in lock.pks
+
     # FIXME(@fricklerhandwerk): Here we're blindly picking a title and description, which can be arbitrarily bad.
     # For instance, at the time of writing, most titles in containers are one of
     # - "CVE Program Container" (>600k)
-    # - "CISA ADP VUlnrichment" (>270k)
-    has_package_data = Q(affected__package_name__isnull=False) | Q(
-        affected__product__isnull=False
+    # - "CISA ADP Vulnrichment" (>270k)
+    # Typically, the CNA container has the interesting data; give it even higher priority.
+    def has_package_data(container: Container) -> bool:
+        return any(a.package_name or a.product for a in container.affected.all())
+
+    def nonempty(values: Iterable[str | None]) -> str | None:
+        return next((value for value in values if value), None)
+
+    package_data_first = sorted(containers, key=has_package_data, reverse=True)
+    title = nonempty(c.title for c in package_data_first)
+    description = nonempty(
+        d.value for c in package_data_first for d in c.descriptions.all()
     )
-
-    def nonempty(field: str) -> str | None:
-        """
-        Take the first nonempty of the given field, prioritising one that has package data.
-        """
-        return (
-            suggestion.cve.container.annotate(
-                priority=Case(
-                    When(has_package_data, then=0),
-                    default=1,
-                    output_field=IntegerField(),
-                )
-            )
-            .exclude(**{f"{field}__isnull": True})
-            .order_by("priority")
-            .values_list(field, flat=True)
-            .first()
-        )
-
-    title = nonempty("title")
-    description = nonempty("descriptions__value")
 
     if title is None and description is None:
         # FIXME(@fricklerhandwerk): Currently there are some entries that hit this case, despite them violating the spec. [tag:invalid-cves]
@@ -309,26 +466,16 @@ def cache_suggestion(suggestion: CVEDerivationClusterProposal) -> None:
         # - Filter them out at ingestion
         # - Clean up the database in a migration
         # - Narrow down all types in the pipeline
-        return
+        return None
 
     affected_products: dict[str, CachedSuggestion.AffectedProduct] = {}
     all_versions = list()
 
-    prefetched_affected_products = (
-        AffectedProduct.objects.filter(
-            container__cve=suggestion.cve,
-        )
-        .filter(
-            Q(package_name__isnull=False) | Q(product__isnull=False),
-        )
-        .prefetch_related("versions", "cpes")
-    )
-
-    for affected_product in prefetched_affected_products:
+    for affected_product in (a for c in containers for a in c.affected.all()):
         # FIXME(@fricklerhandwerk): We should have a more sophisticated data structure that allows displaying what exactly we're matching.
         package_name = affected_product.package_name or affected_product.product
-        # NOTE(@fricklerhandwerk): Satisfy the static typecheck that doesn't know we already filtered those out...
-        assert package_name is not None
+        if not package_name:
+            continue
         versions = list(affected_product.versions.all())
         all_versions.extend(versions)
 
@@ -342,54 +489,33 @@ def cache_suggestion(suggestion: CVEDerivationClusterProposal) -> None:
             cpe.name for cpe in affected_product.cpes.all()
         )
 
-    from shared.package_clustering import cluster_packages
+    packages = suggestion_packages(all_versions, derivations, package_overlays)
 
-    # Cluster derivations not yet linked to a package, so their attributes can be grouped by package.
-    # Most of the time this is a cheap noop, since clustering happens on evaluation and on linkage.
-    cluster_packages(suggestion.derivations.filter(package_link__isnull=True))
-
-    derivations = linked_derivations(suggestion)
-
-    prefetched_metrics = Metric.objects.filter(container__cve=suggestion.cve).order_by(
-        "-format"
-    )
-    packages = suggestion_packages(suggestion, all_versions, derivations)
-    maintainer_overlays = list(
-        suggestion.maintainer_overlays.select_related("maintainer").all()
-    )
-
-    only_relevant_data = CachedSuggestion(
+    return CachedSuggestion(
         pk=suggestion.pk,
-        cve_id=suggestion.cve.cve_id,
+        cve_id=cve_id,
         title=title,
         description=description,
         affected_products=affected_products,
         packages=packages,
-        unavailable_packages=unavailable_packages(suggestion, packages),
+        unavailable_packages=unavailable_packages(package_overlays, packages),
         attribute_package_groups=grouped_attributes(derivations),
-        metrics=[to_dict(m) for m in prefetched_metrics],
+        metrics=[
+            to_dict(m)
+            for m in sorted(
+                (m for c in containers for m in c.metrics.all()),
+                key=lambda m: m.format,
+                reverse=True,
+            )
+        ],
         maintainers=categorize_maintainers(
             packages, maintainer_overlays, maintainer_details(derivations)
         ),
         url_references=categorize_url_references(
-            suggestion.references, list(suggestion.reference_url_overlays.all())
+            {r.pk: r for c in containers for r in c.references.all()}.values(),
+            reference_url_overlays,
         ),
     )
-
-    _, created = CachedSuggestions.objects.update_or_create(
-        proposal_id=suggestion.pk,
-        defaults={
-            "payload": only_relevant_data.model_dump(mode="json"),
-            "schema_version": CachedSuggestions.CURRENT_SCHEMA_VERSION,
-        },
-    )
-
-    if created:
-        logger.info(
-            "CVE '%s' suggestion cached for the first time", suggestion.cve.cve_id
-        )
-    else:
-        logger.info("CVE '%s' suggestion cache updated", suggestion.cve.cve_id)
 
 
 def is_version_affected(version_statuses: list[str]) -> Version.Status:
