@@ -5,7 +5,7 @@ import pytest
 
 from shared.cache_suggestions import cache_suggestion
 from shared.models.cached import CachedSuggestions
-from shared.models.cve import Container
+from shared.models.cve import AffectedProduct, Container, Version
 from shared.models.linkage import (
     CVEDerivationClusterProposal,
     DerivationClusterProposalLink,
@@ -382,3 +382,111 @@ def test_cache_adding_a_maintainer_twice_keeps_one_entry(
         str(maintainer.github_id): "active",
         "555": "added",
     }
+
+
+@pytest.fixture
+def make_ranged_container(
+    make_container: Callable[..., Container],
+) -> Callable[..., Container]:
+    """A CVE whose product `foo` is affected from 2.0 up to the fix in 2.0.5"""
+
+    def wrapped(default_status: str | None = "unaffected") -> Container:
+        container = make_container(package_name="foo", product=None)
+        product = container.affected.get()
+        product.default_status = default_status
+        product.save()
+        product.versions.set(
+            [
+                Version.objects.create(
+                    status=Version.Status.AFFECTED, version="2.0", less_than="2.0.5"
+                )
+            ]
+        )
+        return container
+
+    return wrapped
+
+
+def branch_status(
+    suggestion: CVEDerivationClusterProposal, drv: NixDerivation
+) -> str | None:
+    """The cached status of the package's version on its only branch"""
+    (on_branch,) = suggestion.cached.payload["packages"][drv.attribute]["package"][
+        "branches"
+    ].values()
+    return on_branch["status"]
+
+
+@pytest.mark.parametrize(
+    "version, status",
+    [
+        ("2.0.3", "affected"),
+        ("2.0.5", "unaffected"),
+        ("2.0.6", "unaffected"),
+        # Before the first affected version, as far as the record knows
+        ("1.9", "outside_range"),
+        # Whether a release candidate has the fix isn't in the record.
+        ("2.0.5rc1", "unknown"),
+        ("2.0.4-unstable-2026-01-02", "unknown"),
+    ],
+)
+def test_package_status_follows_affected_versions(
+    make_ranged_container: Callable[..., Container],
+    make_drv: Callable[..., NixDerivation],
+    make_cached_suggestion: Callable[..., CVEDerivationClusterProposal],
+    version: str,
+    status: str,
+) -> None:
+    drv = make_drv(version=version)
+    suggestion = make_cached_suggestion(
+        container=make_ranged_container(),
+        drvs={drv: ProvenanceFlags.PACKAGE_NAME_MATCH},
+    )
+    assert branch_status(suggestion, drv) == status
+
+
+@pytest.mark.parametrize(
+    "default_status, status",
+    [
+        # The record says it doesn't know about versions outside its ranges.
+        ("unknown", "unknown"),
+        # The record only lists what is affected.
+        (None, "unaffected"),
+    ],
+)
+def test_package_status_without_default_status(
+    make_ranged_container: Callable[..., Container],
+    make_drv: Callable[..., NixDerivation],
+    make_cached_suggestion: Callable[..., CVEDerivationClusterProposal],
+    default_status: str | None,
+    status: str,
+) -> None:
+    drv = make_drv(version="2.0.5")
+    suggestion = make_cached_suggestion(
+        container=make_ranged_container(default_status=default_status),
+        drvs={drv: ProvenanceFlags.PACKAGE_NAME_MATCH},
+    )
+    assert branch_status(suggestion, drv) == status
+
+
+def test_package_status_is_the_worst_of_all_products(
+    make_ranged_container: Callable[..., Container],
+    make_drv: Callable[..., NixDerivation],
+    make_cached_suggestion: Callable[..., CVEDerivationClusterProposal],
+) -> None:
+    """We don't know which of the CVE's products the package is."""
+    container = make_ranged_container()
+    other = AffectedProduct.objects.create(
+        package_name="foo-server", default_status="unaffected"
+    )
+    other.versions.add(
+        Version.objects.create(
+            status=Version.Status.AFFECTED, version="0", less_than="3.0"
+        )
+    )
+    container.affected.add(other)
+    drv = make_drv(version="2.0.5")
+    suggestion = make_cached_suggestion(
+        container=container, drvs={drv: ProvenanceFlags.PACKAGE_NAME_MATCH}
+    )
+    assert branch_status(suggestion, drv) == "affected"
