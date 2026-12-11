@@ -16,22 +16,7 @@ rec {
   frontend = pkgs.nix-security-tracker-frontend;
   package = pkgs.nix-security-tracker;
   module = import ./nix/configuration.nix;
-  # Writeback caching on shared directories makes the guest miss edits from the host.
-  # FIXME(@fricklerhandwerk): Remove once Nixpkgs allows disabling writeback separately.
-  # See https://github.com/NixOS/nixpkgs/pull/573600
-  nixpkgs-patched = pkgs.applyPatches {
-    name = "nixpkgs-patched";
-    src = sources.nixpkgs;
-    patches = [ ./nix/nixpkgs-virtiofs-writeback.patch ];
-  };
   vm-runner = pkgs.callPackage ./nix/vm-runner.nix {
-    inherit
-      (import nixpkgs-patched {
-        config = { };
-        inherit overlays system;
-      })
-      nixos
-      ;
     nixos-module = {
       imports = [
         { _module.args.sources = sources; }
@@ -136,5 +121,18 @@ rec {
     '';
   };
 
-  tests = pkgs.callPackage ./nix/tests { inherit module; };
+  tests =
+    let
+      vm = pkgs.callPackage ./nix/tests { inherit module; };
+      server = vm.nodes.server;
+      cfg = server.services.nix-security-tracker;
+    in
+    {
+      inherit vm;
+    }
+    // pkgs.callPackage ./nix/tests/pytest.nix {
+      inherit (cfg) package settings secrets;
+      database-url = cfg.env.DATABASE_URL;
+      postgresql = server.services.postgresql.package;
+    };
 }

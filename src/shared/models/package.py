@@ -1,7 +1,8 @@
-from django.contrib.postgres.indexes import GinIndex
+from django.contrib.postgres.indexes import GinIndex, OpClass
 from django.contrib.postgres.search import SearchVectorField
 from django.db import models
 from django.db.models import Exists, OuterRef
+from django.db.models.functions import Cast, Upper
 from pgtrigger import UpdateSearchVector
 
 from shared.models.nix_evaluation import NixDerivation, NixMaintainer
@@ -33,6 +34,19 @@ class Package(models.Model):
         ]
         indexes = [
             GinIndex(fields=["search_vector"]),
+            GinIndex(
+                name="package_name_trgm_idx",
+                fields=["name"],
+                opclasses=["gin_trgm_ops"],
+            ),
+            # Matches the expression of `name__istartswith`, for prefix search
+            models.Index(
+                OpClass(
+                    Upper(Cast("name", output_field=models.TextField())),
+                    name="text_pattern_ops",
+                ),
+                name="package_name_prefix_idx",
+            ),
         ]
         triggers = [
             UpdateSearchVector(
@@ -59,6 +73,23 @@ class PackageAttrpath(models.Model):
     attrpath = models.CharField(max_length=255, unique=True)
 
     objects = PackageAttrpathQuerySet.as_manager()
+
+    class Meta:  # type: ignore[override]
+        indexes = [
+            GinIndex(
+                name="packageattrpath_trgm_idx",
+                fields=["attrpath"],
+                opclasses=["gin_trgm_ops"],
+            ),
+            # Matches the expression of `attrpath__istartswith`, for prefix search
+            models.Index(
+                OpClass(
+                    Upper(Cast("attrpath", output_field=models.TextField())),
+                    name="text_pattern_ops",
+                ),
+                name="packageattrpath_prefix_idx",
+            ),
+        ]
 
 
 class PackageDerivation(models.Model):

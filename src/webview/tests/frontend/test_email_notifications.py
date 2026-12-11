@@ -3,6 +3,7 @@ from playwright.sync_api import Page, expect
 from pytest_django.live_server_helper import LiveServer
 
 from .routes import USER_SETTINGS_SUBSCRIPTIONS
+from .waits import saved
 
 EMAIL_NOTIFICATIONS_LABEL = "Email notifications"
 
@@ -20,7 +21,8 @@ def test_email_notifications_toggle_persists(
 
     expect(state).not_to_be_checked()
 
-    toggle.click()
+    with saved(as_staff):
+        toggle.click()
     expect(state).to_be_checked()
 
     # Reload to prove the new state was persisted server-side (refetched from the API).
@@ -30,7 +32,8 @@ def test_email_notifications_toggle_persists(
     expect(state).to_be_checked()
 
     # Re-disable and confirm that persists too.
-    toggle.click()
+    with saved(as_staff):
+        toggle.click()
     expect(state).not_to_be_checked()
     as_staff.reload()
     state = as_staff.get_by_label(EMAIL_NOTIFICATIONS_LABEL)

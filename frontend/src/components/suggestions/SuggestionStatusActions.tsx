@@ -77,6 +77,11 @@ export function SuggestionStatusActions({
               label: "Not in nixpkgs",
               onSelect: () => dismiss("not_in_nixpkgs"),
             },
+            {
+              value: "fixed-in-nixpkgs",
+              label: "Fixed in Nixpkgs",
+              onSelect: () => dismiss("fixed_in_nixpkgs"),
+            },
           ]}
         />
       )}

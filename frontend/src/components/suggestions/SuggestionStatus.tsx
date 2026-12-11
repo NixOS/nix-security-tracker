@@ -44,6 +44,8 @@ export function rejectionReasonLabel(rejection_reason: RejectionReasonEnum): str
       return "known vulnerability";
     case "no_matches":
       return "no matches";
+    case "fixed_in_nixpkgs":
+      return "fixed in Nixpkgs";
     default:
       return rejection_reason;
   }

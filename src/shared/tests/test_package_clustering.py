@@ -522,19 +522,3 @@ def test_maintainers_only_from_tracking_branch(
     drv = make_drv(evaluation=stable, version="4.0", maintainer=stable_maintainer)
     cluster_packages(NixDerivation.objects.filter(pk=drv.pk))
     assert list(package.maintainers.all()) == [new_maintainer]
-
-
-def test_backfill_package_maintainers(
-    drv: NixDerivation,
-    maintainer: NixMaintainer,
-) -> None:
-    """
-    The backfill sets maintainers of packages clustered before maintainers were tracked.
-    """
-    cluster_packages(NixDerivation.objects.filter(pk=drv.pk))
-    package = PackageDerivation.objects.get(derivation=drv).package
-    package.maintainers.clear()
-
-    call_command("backfill_package_clustering", stdout=StringIO())
-
-    assert list(package.maintainers.all()) == [maintainer]

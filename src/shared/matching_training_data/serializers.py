@@ -457,9 +457,6 @@ class CVEDerivationClusterProposal(serializers.ModelSerializer):
             models.PackageOverlay.objects.create(
                 suggestion=proposal,
                 package_attribute=overlay["package_attribute"],
-                package=models.PackageAttrpath.objects.get(
-                    attrpath=overlay["package_attribute"]
-                ).package,
                 type=overlay["type"],
             )
 

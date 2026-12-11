@@ -44,9 +44,11 @@
   pytest-django,
   playwright,
   pytest-playwright,
+  pytest-postgresql,
   pytest-mock,
   pytest-socket,
   responses,
+  zstd,
 }:
 let
   pyprojectToml = with builtins; fromTOML (readFile ../src/pyproject.toml);
@@ -99,9 +101,11 @@ buildPythonPackage (finalAttrs: {
     pytest
     pytest-django
     pytest-playwright
+    pytest-postgresql
     pytest-mock
     pytest-socket
     responses
+    zstd
   ];
 
   pythonImportsCheck = [

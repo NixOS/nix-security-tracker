@@ -10,6 +10,7 @@ from shared.models.nix_evaluation import NixDerivation, NixMaintainer
 from shared.package_clustering import cluster_packages
 
 from .routes import SUGGESTION_DETAIL, SUGGESTION_LIST
+from .waits import saved
 
 PACKAGE_ATTRIBUTE = "package1"
 
@@ -387,7 +388,8 @@ def test_package_group_ignore_and_restore_all(
         has=fold_toggle(as_committer, GROUP_PACKAGE)
     )
 
-    group.get_by_role("button", name="Ignore", exact=True).click()
+    with saved(as_committer):
+        group.get_by_role("button", name="Ignore", exact=True).click()
 
     expect(
         packages.get_by_role("button", name="Ignored (2)", exact=True)
@@ -401,7 +403,8 @@ def test_package_group_ignore_and_restore_all(
 
     packages.get_by_role("button", name="Ignored (").click()
     expect(group.get_by_text("(2)", exact=True)).to_be_visible()
-    group.get_by_role("button", name="Restore", exact=True).first.click()
+    with saved(as_committer):
+        group.get_by_role("button", name="Restore", exact=True).first.click()
 
     expect(
         packages.get_by_role("button", name="Ignored (0)", exact=True)
@@ -430,9 +433,10 @@ def test_package_group_partially_ignored(
     )
 
     fold_toggle(as_committer, GROUP_PACKAGE).click()
-    group.get_by_role("listitem").filter(has_text="pkgsStatic.foo").get_by_role(
-        "button", name="Ignore", exact=True
-    ).click()
+    with saved(as_committer):
+        group.get_by_role("listitem").filter(has_text="pkgsStatic.foo").get_by_role(
+            "button", name="Ignore", exact=True
+        ).click()
 
     expect(
         packages.get_by_role("button", name="Ignored (1)", exact=True)
@@ -441,7 +445,8 @@ def test_package_group_partially_ignored(
     # Ignored attributes are hidden in the unfolded group, like ignored slots.
     expect(group.get_by_text("pkgsStatic.foo", exact=True)).to_be_hidden()
 
-    group.get_by_role("button", name="Ignore", exact=True).first.click()
+    with saved(as_committer):
+        group.get_by_role("button", name="Ignore", exact=True).first.click()
 
     expect(
         packages.get_by_role("button", name="Ignored (2)", exact=True)

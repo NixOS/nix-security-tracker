@@ -45,3 +45,16 @@ class BulkRateThrottle(APIRateThrottle):
         if request is not None and isadmin(request.user):
             return settings.API_BULK_THROTTLE_SECURITY_TEAM
         return settings.API_BULK_THROTTLE_AUTHENTICATED
+
+
+class SearchRateThrottle(APIRateThrottle):
+    """
+    Throttle the search endpoint.
+    """
+
+    scope = "search"
+
+    def get_rate(self, request: Request | None = None) -> str:
+        if request is not None and not request.user.is_authenticated:
+            return settings.API_SEARCH_THROTTLE_ANONYMOUS
+        return settings.API_SEARCH_THROTTLE_AUTHENTICATED

@@ -54,7 +54,6 @@ def test_add_package(
         package_attribute=extra_drv.attribute
     )
     assert overlay.type == PackageOverlay.Type.ADDITIONAL
-    assert overlay.package == extra_drv.package_link.package
 
     payload = cached_suggestion.cached.payload
     entry = payload["packages"][extra_drv.attribute]
@@ -524,7 +523,6 @@ def test_links_without_flags_count_as_matched(
     PackageOverlay.objects.create(
         suggestion=cached_suggestion,
         package_attribute=extra_drv.attribute,
-        package=extra_drv.package_link.package,
         type=PackageOverlay.Type.ADDITIONAL,
     )
     cache_suggestion(cached_suggestion)
