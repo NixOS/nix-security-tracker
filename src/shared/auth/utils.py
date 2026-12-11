@@ -23,6 +23,7 @@ def can_access_matching_training_data(user: Any) -> bool:
 def ismaintainer(user: Any) -> bool:
     return NixMaintainer.objects.filter(
         github_id=user.socialaccount_set.get(provider="github").uid,
+        nixderivationmeta__derivation__parent_evaluation__on_branches__name=settings.TRACKING_BRANCH,
         nixderivationmeta__derivation__parent_evaluation__commit_sha1=F(
             "nixderivationmeta__derivation__parent_evaluation__on_branches__head_sha1_commit"
         ),
