@@ -4,26 +4,35 @@ import logging
 import shutil
 import tempfile
 import zipfile
+from collections.abc import Iterator
 from datetime import date
 from glob import glob
+from itertools import islice
 from os import mkdir, path
 from typing import Any
 
 import requests
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
-from django.db import transaction
 from github.GitRelease import GitRelease
 
-from shared.fetchers import make_cve
+from shared.bulk_ingestion import flush, prepare_many
 from shared.github import get_gh
 from shared.models import CveIngestion
 
 logger = logging.getLogger(__name__)
 
+# Number of CVE records buffered in memory before each bulk flush. Bounds peak
+# memory while keeping transactions large enough to amortise round-trips.
+DEFAULT_BATCH_SIZE = 2000
+
 
 class Command(BaseCommand):
-    help = "Ingest CVEs in bulk using the Mitre CVE repo"
+    help = (
+        "Ingest CVEs in bulk using the Mitre CVE repo. Intended for the initial "
+        "seed into a fresh database: records are created, not upserted, so "
+        "re-running duplicates them. Malformed records are logged and skipped."
+    )
 
     def add_arguments(self, parser: argparse.ArgumentParser) -> None:
         parser.add_argument(
@@ -46,6 +55,12 @@ class Command(BaseCommand):
             "--force-download",
             action="store_true",
             help="Ignore the local data cache content and download the CVEs zip again.",
+        )
+        parser.add_argument(
+            "--batch-size",
+            type=int,
+            default=DEFAULT_BATCH_SIZE,
+            help="Number of CVE records to buffer before each bulk write.",
         )
 
     def _get_release(self) -> GitRelease:
@@ -130,45 +145,66 @@ class Command(BaseCommand):
                 f"Invalid date range: --from ({from_date}) is after --to ({to_date})"
             )
 
-        # Open a single transaction for the db
-        with transaction.atomic():
-            count = 0
-            for j_cve in cve_list:
-                name = path.basename(j_cve)
-                # Fast-path: Skip files based on year in filename (CVE-YYYY-XXXX.json)
-                try:
-                    cve_year = int(name.split("-")[1])
-                    if cve_year < from_date.year or cve_year > to_date.year:
-                        continue
-                except IndexError as e:
-                    self.stderr.write(
-                        f"Could not split year field from CVE ID '{name}': {e}"  # noqa
-                    )
+        # Buffer CVEs into a context and bulk-write them in batches. Each batch
+        # commits in its own transaction (see shared.bulk_ingestion.flush),
+        # which bounds peak memory and transaction size over the full
+        # ~230k-record import. Note: unlike a single wrapping transaction, a
+        # failure part-way through leaves earlier batches committed, and the
+        # CveIngestion marker is only written on full success. Re-running
+        # duplicates records (the command is not idempotent), as before.
+        batch_size: int = kwargs["batch_size"]
+        documents = self._iter_filtered_cves(cve_list, from_date, to_date)
+        count = 0
+        skipped = 0
+
+        while chunk := list(islice(documents, batch_size)):
+            ctx, errors = prepare_many(chunk, triaged=False)
+            for cve_id, exc in errors:
+                logger.warning("Skipping malformed CVE %s: %s", cve_id, exc)
+            flush(ctx)
+            count += len(chunk) - len(errors)
+            skipped += len(errors)
+            print(".", end="", flush=True)
+
+        print()  # Final newline after progress dots
+
+        logger.info(
+            f"{count} CVEs ingested" + (f", {skipped} skipped" if skipped else "")
+        )
+        logger.info(f"Saving the ingestion valid up to {v_date}")
+        CveIngestion.objects.create(valid_to=v_date, delta=False)
+
+    def _iter_filtered_cves(
+        self, cve_list: list[str], from_date: date, to_date: date
+    ) -> Iterator[dict[str, Any]]:
+        """Yield parsed CVE JSON for files within the requested date range."""
+        for j_cve in cve_list:
+            name = path.basename(j_cve)
+            # Fast-path: Skip files based on year in filename (CVE-YYYY-XXXX.json)
+            try:
+                cve_year = int(name.split("-")[1])
+                if cve_year < from_date.year or cve_year > to_date.year:
                     continue
-                except ValueError as e:
-                    self.stderr.write(
-                        f"Could not parse year from '{name}': {e}"  # noqa
-                    )
+            except IndexError as e:
+                self.stderr.write(
+                    f"Could not split year field from CVE ID '{name}': {e}"  # noqa
+                )
+                continue
+            except ValueError as e:
+                self.stderr.write(
+                    f"Could not parse year from '{name}': {e}"  # noqa
+                )
+                continue
+
+            # Precise-path: Check metadata dateUpdated/datePublished
+            with open(j_cve) as fc:
+                cve_json = json.load(fc)
+            metadata = cve_json.get("cveMetadata", {})
+            cve_date_str = metadata.get("dateUpdated") or metadata.get("datePublished")
+            if cve_date_str:
+                # Handle potential milliseconds/Z/offsets (ISO 8601)
+                cve_date = date.fromisoformat(cve_date_str.split("T")[0])
+                if not (from_date <= cve_date <= to_date):
                     continue
 
-                # Precise-path: Check metadata dateUpdated/datePublished
-                with open(j_cve) as fc:
-                    cve_json = json.load(fc)
-                    metadata = cve_json.get("cveMetadata", {})
-                    cve_date_str = metadata.get("dateUpdated") or metadata.get(
-                        "datePublished"
-                    )
-                    if cve_date_str:
-                        # Handle potential milliseconds/Z/offsets (ISO 8601)
-                        cve_date = date.fromisoformat(cve_date_str.split("T")[0])
-                        if not (from_date <= cve_date <= to_date):
-                            continue
-
-                    make_cve(cve_json, triaged=False)
-                    count += 1
-                    print(".", end="", flush=True)
-
-            print()  # Final newline after progress dots
-            logger.info(f"{count} CVEs ingested.")
-            logger.info(f"Saving the ingestion valid up to {v_date}")
-            CveIngestion.objects.create(valid_to=v_date, delta=False)
+            yield cve_json
