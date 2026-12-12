@@ -135,9 +135,12 @@ class IssueViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericViewSet):
         operation_id="listIssues",
         description=(
             "List all Nixpkgs security issues, sorted by most recently created first. "
-            "With changed_since, list only the issues that were edited, got a new activity log entry on one of their suggestions or got a newly recorded GitHub event at or after the given time. "
+            "With changed_since, list only the issues that were edited, got a new activity log entry on one of their suggestions, got a newly recorded GitHub event or gained or lost a closing pull request at or after the given time. "
             "The time is an ISO 8601 timestamp with a time zone, for example 2026-12-04T07:30:00Z. "
             "The modification time of a listed issue can be older than the given time. "
+            "A change becomes visible when its transaction commits, which can be a moment after its recorded time. "
+            "When polling, start each window a little before the previous one, by the server's clock. "
+            "Deleted issues are not listed, so if you need to notice deletions, re-read the full range periodically. "
         ),
         parameters=[EXPAND_PARAMETER, ACTIVITY_LOG_PARAMETER],
         responses={200: IssueSerializer(many=True)},

@@ -5,6 +5,7 @@ import pytest
 from django.db import connection
 from django.utils import timezone
 from freezegun import freeze_time
+from pytest_mock import MockerFixture
 
 from shared.cache_suggestions import cache_suggestion
 from shared.models import CVEDerivationClusterProposalStatusEvent  # type: ignore
@@ -163,6 +164,30 @@ def test_issue_changed_since_status_change(
     assert changed_since(issue, published)
     assert not changed_since(issue, published + MICROSECOND)
     assert not changed_since(unrelated, published)
+
+
+def test_issue_changed_since_published(
+    make_cached_suggestion: Callable[..., CVEDerivationClusterProposal],
+    mocker: MockerFixture,
+    before: datetime,
+    after: datetime,
+) -> None:
+    """
+    A published issue counts from the end of its publication, however long GitHub took, since it only becomes visible then.
+    """
+    suggestion = make_cached_suggestion(
+        status=CVEDerivationClusterProposal.Status.ACCEPTED
+    )
+    with freeze_time(before) as clock:
+
+        def create_gh_issue(*args: object, **kwargs: object) -> object:
+            clock.move_to(after)
+            return mocker.Mock(number=1234)
+
+        mocker.patch("shared.github.create_gh_issue", side_effect=create_gh_issue)
+        issue = NixpkgsIssue.publish_suggestions([suggestion], "Issue title")
+
+    assert changed_since(issue, after)
 
 
 def test_issue_changed_since_overlay_removed(

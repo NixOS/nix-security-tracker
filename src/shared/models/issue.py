@@ -170,6 +170,12 @@ class NixpkgsIssueQuerySet(models.QuerySet):
                     created_at__gte=since,
                 )
             )
+            | models.Exists(
+                GitHubClosingReference.objects.filter(
+                    issue__nixpkgs_issues=models.OuterRef("pk"),
+                    created_at__gte=since,
+                )
+            )
         )
 
 
@@ -296,6 +302,9 @@ class NixpkgsIssue(TimeStampMixin):
                 in_issue_draft=False,
                 updated_at=timezone.now(),
             )
+            # The issue becomes visible only when this transaction commits, after the round trip to GitHub.
+            # Dating it now, rather than at its creation, keeps clients that poll for changes from missing it.
+            issue.save(update_fields=["updated_at"])
         return issue
 
 
@@ -393,6 +402,7 @@ class GitHubClosingReference(models.Model):
     issue = models.ForeignKey(
         GitHubItem, on_delete=models.CASCADE, related_name="closed_by"
     )
+    created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:  # type: ignore[override]
         constraints = [
