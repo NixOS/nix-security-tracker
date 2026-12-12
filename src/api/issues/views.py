@@ -1,7 +1,12 @@
-from typing import cast
+from datetime import datetime
+from typing import Any, cast
 
+from django.core.exceptions import ValidationError
 from django.db.models.query import QuerySet
+from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 from django_filters import rest_framework as filters
+from django_filters.fields import IsoDateTimeField
 from drf_spectacular.utils import extend_schema
 from rest_framework import viewsets
 from rest_framework.mixins import ListModelMixin, RetrieveModelMixin
@@ -31,21 +36,51 @@ class IssuePagination(PageNumberPagination):
     max_page_size = 100
 
 
+class AwareDateTimeField(IsoDateTimeField):
+    default_error_messages = {
+        "invalid": "Enter an ISO 8601 timestamp with a time zone (Z or an offset).",
+    }
+
+    def to_python(self, value: Any) -> datetime | None:
+        if value in self.empty_values:
+            return None
+        try:
+            parsed = parse_datetime(value)
+        except ValueError:
+            parsed = None
+        if parsed is None or timezone.is_naive(parsed):
+            raise ValidationError(self.error_messages["invalid"], code="invalid")
+        return parsed
+
+
+class AwareDateTimeFilter(filters.IsoDateTimeFilter):
+    field_class = AwareDateTimeField
+
+
 class IssueFilterSet(filters.FilterSet):
     state = filters.ChoiceFilter(
         choices=[("open", "open"), ("closed", "closed")],
         method="filter_state",
         label="Filter by state of the published GitHub issue and its closing pull requests",
     )
+    changed_since = AwareDateTimeFilter(
+        method="filter_changed_since",
+        label="Filter by a change to the issue, the activity log of its suggestions or its GitHub issue and pull requests at or after a time (ISO 8601 with a time zone)",
+    )
 
     class Meta:
         model = NixpkgsIssue
-        fields = ["state"]
+        fields = ["state", "changed_since"]
 
     def filter_state(
         self, queryset: QuerySet[NixpkgsIssue], name: str, value: str
     ) -> QuerySet[NixpkgsIssue]:
         return queryset.closed() if value == "closed" else queryset.open()
+
+    def filter_changed_since(
+        self, queryset: QuerySet[NixpkgsIssue], name: str, value: datetime
+    ) -> QuerySet[NixpkgsIssue]:
+        return queryset.changed_since(value)
 
 
 class IssueViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericViewSet):
@@ -100,6 +135,12 @@ class IssueViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericViewSet):
         operation_id="listIssues",
         description=(
             "List all Nixpkgs security issues, sorted by most recently created first. "
+            "With changed_since, list only the issues that were edited, got a new activity log entry on one of their suggestions, got a newly recorded GitHub event or gained or lost a closing pull request at or after the given time. "
+            "The time is an ISO 8601 timestamp with a time zone, for example 2026-12-04T07:30:00Z. "
+            "The modification time of a listed issue can be older than the given time. "
+            "A change becomes visible when its transaction commits, which can be a moment after its recorded time. "
+            "When polling, start each window a little before the previous one, by the server's clock. "
+            "Deleted issues are not listed, so if you need to notice deletions, re-read the full range periodically. "
         ),
         parameters=[EXPAND_PARAMETER, ACTIVITY_LOG_PARAMETER],
         responses={200: IssueSerializer(many=True)},
