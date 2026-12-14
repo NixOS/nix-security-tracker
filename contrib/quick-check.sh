@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Quick checks for the current working tree, without the VM:
-# lint Python files changed since HEAD~1, migrations, API client types, frontend lint,
-# and the `shared`, `api` and `feeds` tests. Pass `web` to also run the `webview` tests.
+# Quick checks for the current working tree, without the VM: all pre-commit hooks,
+# migrations, API client types, and the `shared`, `api` and `feeds` tests.
+# Pass `web` to also run the `webview` tests.
+# The hooks only see files Git tracks: `git add -N` new files first.
 #
 #   contrib/quick-check.sh [web]
 #   git rebase -x "contrib/quick-check.sh web" <base>   # every commit, one at a time
@@ -23,19 +24,13 @@ check() {
     echo "ok   $name: $(tail -1 <<<"$out")"
   else
     echo "FAIL $name"
-    tail -20 <<<"$out" | sed 's/^/     /'
+    tail -30 <<<"$out" | sed 's/^/     /'
     status=1
   fi
 }
 
 echo "== $(git log --oneline -1)"
-cd "$root"
-mapfile -t changed < <(git diff --name-only --diff-filter=d HEAD~1 -- '*.py' 2>/dev/null)
-if [ ${#changed[@]} -gt 0 ]; then
-  check "ruff format" ruff format --check "${changed[@]}"
-  check "ruff" ruff check "${changed[@]}"
-  check "pyright" pyright "${changed[@]}"
-fi
+check "git-hooks" nix-build "$root" -A git-hooks --no-out-link
 
 cd "$root/src"
 check "migrations" manage makemigrations --check --dry-run
@@ -44,7 +39,6 @@ check "schema" manage spectacular --file ../frontend/schema.yaml
 cd "$root/frontend"
 check "api client" npm run generate-api:local
 check "tsc" npx tsc --noEmit
-check "biome" biome check src
 
 cd "$root/src"
 # Separate invocations: the suites register the same pytest plugins.
