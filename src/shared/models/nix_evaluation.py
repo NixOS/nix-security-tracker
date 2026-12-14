@@ -6,8 +6,8 @@ from django.contrib.postgres.indexes import BTreeIndex, GinIndex, OpClass
 from django.contrib.postgres.search import SearchVectorField
 from django.core.exceptions import ObjectDoesNotExist
 from django.db import models
-from django.db.models import F, Window
-from django.db.models.functions import RowNumber, Upper
+from django.db.models import Exists, OuterRef, Subquery
+from django.db.models.functions import Upper
 from django.utils.translation import gettext_lazy as _
 from pgtrigger import UpdateSearchVector
 
@@ -144,10 +144,48 @@ class NixDerivationMeta(models.Model):
         return self.description or ""
 
 
+class NixpkgsBranchQuerySet(models.QuerySet):
+    def tracked(self) -> "NixpkgsBranchQuerySet":
+        """
+        Branches with a channel in a tracked state.
+        """
+        return self.filter(
+            Exists(
+                NixChannel.objects.filter(
+                    release_branch=OuterRef("pk"),
+                    state__in=NixChannel.TRACKED_STATES,
+                )
+            )
+        )
+
+    def with_latest_completed_evaluation(self) -> "NixpkgsBranchQuerySet":
+        """
+        Annotate each branch with the primary key of its most recently created completed evaluation, as `latest_completed_evaluation`.
+        Branches without a completed evaluation are left out.
+
+        Evaluations are created in the order their branch advances.
+        They don't necessarily finish in that order, so `updated_at` says nothing about which one is newer.
+        An evaluation can be on several branches if their heads were at the same commit, and it counts for each of them.
+        """
+        latest = (
+            NixEvaluation.objects.filter(
+                on_branches=OuterRef("pk"),
+                state=NixEvaluation.EvaluationState.COMPLETED,
+            )
+            .order_by("-created_at", "-pk")
+            .values("pk")[:1]
+        )
+        return self.annotate(latest_completed_evaluation=Subquery(latest)).filter(
+            latest_completed_evaluation__isnull=False
+        )
+
+
 class NixpkgsBranch(models.Model):
     """
     A Nixpkgs branch that gets evaluated, e.g. `master` or `release-26.05`.
     """
+
+    objects = NixpkgsBranchQuerySet.as_manager()
 
     name = models.CharField(max_length=126, primary_key=True)
     head_sha1_commit = models.CharField(max_length=40)
@@ -223,26 +261,19 @@ class NixChannel(TimeStampMixin):
 
 
 class NixEvaluationQuerySet(models.QuerySet):
-    def latest_per_branch(self) -> "NixEvaluationQuerySet":
-        """
-        The most recently created evaluation of each branch.
-
-        Evaluations are created in the order their branch advances.
-        They don't necessarily finish in that order, so `updated_at` says nothing about which one is newer.
-        """
-        return self.annotate(
-            row_num=Window(
-                expression=RowNumber(),
-                partition_by=[F("on_branches__name")],
-                order_by=[F("created_at").desc(), F("pk").desc()],
-            ),
-        ).filter(row_num=1)
-
     def latest_completed_per_branch(self) -> "NixEvaluationQuerySet":
+        """
+        The latest completed evaluation of each tracked branch.
+        See `NixpkgsBranchQuerySet.with_latest_completed_evaluation()`.
+
+        To find which branch an evaluation is the latest of, ask the branches instead:
+        a shared evaluation is on other branches too.
+        """
         return self.filter(
-            state=NixEvaluation.EvaluationState.COMPLETED,
-            on_branches__channels__state__in=NixChannel.TRACKED_STATES,
-        ).latest_per_branch()
+            pk__in=NixpkgsBranch.objects.tracked()
+            .with_latest_completed_evaluation()
+            .values("latest_completed_evaluation")
+        )
 
 
 class NixEvaluation(TimeStampMixin):
