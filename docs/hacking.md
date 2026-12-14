@@ -106,7 +106,15 @@ manage runserver
 ```
 
 Data lives in `.dev/`; stop the database with `pg-down`.
+
 Logging in with GitHub won't work with the dummy credentials.
+Instead, create a user and get a single-use login link:
+
+```console
+manage dev_login alice --security-team --committer --superuser
+```
+
+See `manage dev_login --help` for more options.
 
 ## Debugging
 
