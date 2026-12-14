@@ -22,6 +22,8 @@ from django.urls import include, path, re_path
 from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.generic import TemplateView
 
+from shared.auth.dev_login import dev_login
+
 # SPA catch-all: serves the same template for all paths (client-side routing)
 
 # `ensure_csrf_cookie` guarantees a first-time anonymous visitor already has a CSRF cookie before they click "Login with GitHub" (POST).
@@ -43,3 +45,8 @@ urlpatterns = [
 
 if settings.DEBUG:
     urlpatterns.insert(-1, path("debug/", include("debug_toolbar.urls")))
+
+if not settings.PRODUCTION:
+    urlpatterns.insert(
+        -1, path("dev/login/<uidb64>/<token>/", dev_login, name="dev_login")
+    )

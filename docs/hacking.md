@@ -107,7 +107,15 @@ dev-server
 It stops the database when it exits, unless the database was already running.
 For other `manage` commands, start the database with `pg-up` and stop it with `pg-down`.
 Data lives in `.dev/`.
+
 Logging in with GitHub won't work with the dummy credentials.
+Instead, create a user and get a single-use login link:
+
+```console
+manage dev_login alice --security-team --committer --superuser
+```
+
+See `manage dev_login --help` for more options.
 
 ## Debugging
 
