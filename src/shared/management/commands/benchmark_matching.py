@@ -5,6 +5,7 @@ Offline matching quality vs curated training-data labels.
 from __future__ import annotations
 
 import argparse
+from itertools import batched
 from pathlib import Path
 from pprint import pformat
 from typing import Any
@@ -14,7 +15,7 @@ from django.core.management.base import BaseCommand
 from shared.matching_training_data.benchmark import (
     BenchmarkReport,
     aggregate,
-    rematch,
+    rematch_batch,
     sample_corpus,
     score_proposal,
     tally_matches,
@@ -91,14 +92,13 @@ class Command(BaseCommand):
             return
 
         scores = []
-        for i, original in enumerate(qs, start=1):
-            new_match = rematch(original)
-            score = score_proposal(original, new_match)
-            scores.append(score)
-            if not quiet:
-                self.stdout.write(pformat(score))
-            if i % 100 == 0:
-                self.stdout.write(f"Scored {i} proposals…")
+        for batch in batched(qs, 3000):
+            for original, new_match in rematch_batch(batch).items():
+                score = score_proposal(original, new_match)
+                scores.append(score)
+                if not quiet:
+                    self.stdout.write(pformat(score))
+            self.stdout.write(f"Scored {len(scores)} proposals…")
 
         report = aggregate(scores)
         if report.proposals == 0:
