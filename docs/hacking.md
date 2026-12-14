@@ -66,6 +66,12 @@ nix-build -A tests
 This runs the [application tests](../nix/tests/pytest.nix) as one derivation per Django application, and [integration tests](../nix/tests/default.nix) in a virtual machine.
 Select one with, for example, `nix-build -A tests.shared` or `nix-build -A tests.vm`.
 
+Run the tests and pre-commit checks for every commit on your branch, all at once:
+
+```console
+contrib/check-commits.sh origin/main
+```
+
 Interact with the virtual machines involved in the integration test:
 
 ```
