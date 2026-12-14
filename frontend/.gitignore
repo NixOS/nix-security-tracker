@@ -1,3 +1,4 @@
 src/api/generated/
 schema.yaml
 node_modules
+dist
