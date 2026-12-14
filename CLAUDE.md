@@ -5,6 +5,9 @@
 - Don't generate long commit message bodies, they're not usually helpful.
 - Target python 3.14
 - Be sparing with comments.
+- When reviewing a PR, don't stop at `gh pr view` and the diff. Unless it's already checked out locally, check it
+  out in a worktree (`gh pr checkout <n>`) and try it out: run the tests, poke at it in the `dev` shell, or write
+  a quick test when something looks off.
 - Directory layout and patterns (e.g. registering `pgpubsub` listeners, which fail silently otherwise) are in
   `CONTRIBUTING.md`; workflows are in `docs/hacking.md`.
 
