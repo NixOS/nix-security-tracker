@@ -75,6 +75,39 @@ $(nix-build -A tests.vm.driverInteractive)/bin/nixos-test-driver
 > [!NOTE]
 > All tests run [on each pull request](../.github/workflows/builds.yaml).
 
+## Working without the VM
+
+For a faster edit-test loop, run tests and the web server directly on your host.
+Enter the development shell with test settings and dummy credentials:
+
+```console
+nix-shell -A dev
+```
+
+Run tests from `src/`; they start their own database:
+
+```console
+cd src
+pytest --pyargs shared
+```
+
+The `webview` tests and the web server need a frontend build:
+
+```console
+(cd frontend && npx vite build --configLoader runner)
+```
+
+Start a local database and the web server:
+
+```console
+pg-up
+manage migrate
+manage runserver
+```
+
+Data lives in `.dev/`; stop the database with `pg-down`.
+Logging in with GitHub won't work with the dummy credentials.
+
 ## Debugging
 
 For debugging, the web server can be run separately on the console:
