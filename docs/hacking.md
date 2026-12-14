@@ -97,6 +97,14 @@ cd src
 pytest --pyargs shared
 ```
 
+Run linters, type checks and the tests that don't need a browser:
+
+```console
+contrib/quick-check.sh
+```
+
+Add `web` to also run the `webview` tests.
+
 The `webview` tests and the web server need a frontend build:
 
 ```console
