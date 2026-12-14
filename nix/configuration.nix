@@ -171,10 +171,13 @@ in
           in
           connections * locks / parallelism * 4 / 5; # add some margin for other transactions
         REVISION =
-          (builtins.fetchGit {
-            url = ../.;
-            shallow = true;
-          }).rev;
+          if builtins.pathExists ../.git then
+            (builtins.fetchGit {
+              url = ../.;
+              shallow = true;
+            }).rev
+          else
+            "unknown";
       };
       # only override defaults with explicit values
       apply = lib.recursiveUpdate default;
