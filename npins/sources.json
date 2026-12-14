@@ -37,9 +37,9 @@
     },
     "github-graphql-schema": {
       "type": "Url",
-      "url": "https://raw.githubusercontent.com/github/docs/81751e52c16ffab72fad0a0d7854be9c14247b49/src/graphql/data/fpt/schema.docs.graphql",
+      "url": "https://raw.githubusercontent.com/github/docs/e1895d327f61625f8496b8039512870047d62cc4/src/graphql/data/fpt/schema.docs.graphql",
       "unpack": false,
-      "hash": "sha256-LR5y5gi4Zql35SLbTm89L+eVCvn0pd74Q5OXV3GKEnc="
+      "hash": "sha256-KsA1RXop2hMTjFFy449m2KsjskFw3n2FhNx8ua+I2DE="
     },
     "grafana-dashboard-node": {
       "type": "Url",
@@ -62,9 +62,9 @@
       },
       "branch": "main",
       "submodules": false,
-      "revision": "81bac93b0e7ef258e6d7806fd45df20e63d17b1f",
-      "url": "https://github.com/nixos/infra/archive/81bac93b0e7ef258e6d7806fd45df20e63d17b1f.tar.gz",
-      "hash": "sha256-in/4yOPk/UeUKrTOsoph5DOjmlhKN3iLw4CNUYPRnMo="
+      "revision": "0a05bde7872e08ba12892034e67a1ab037e4e9b4",
+      "url": "https://github.com/nixos/infra/archive/0a05bde7872e08ba12892034e67a1ab037e4e9b4.tar.gz",
+      "hash": "sha256-5MWNSDC9UQDHuKe4Gd0SB0gL+iYJHXSy59fley7nrQw="
     },
     "nixos-logo": {
       "type": "Url",
@@ -82,8 +82,8 @@
       "type": "Channel",
       "name": "nixos-unstable",
       "artifact": "nixexprs.tar.xz",
-      "url": "https://releases.nixos.org/nixos/unstable/nixos-27.05pre1133805.c555305170f8/nixexprs.tar.xz",
-      "hash": "sha256-F5k2iGWFHyuGmoT591I+1h26ZbdInh3jETd62cCn8W4="
+      "url": "https://releases.nixos.org/nixos/unstable/nixos-27.05pre1139489.a349d4b3ce42/nixexprs.tar.xz",
+      "hash": "sha256-/BtPGTioJrhfoKmAmXocXl74Wx/yhWGm0HCiJ/Fvmmk="
     },
     "pre-commit-hooks": {
       "type": "Git",
@@ -94,9 +94,9 @@
       },
       "branch": "master",
       "submodules": false,
-      "revision": "26f3f17f0d64137a569aa30ad953a59ab6662be2",
-      "url": "https://github.com/cachix/pre-commit-hooks.nix/archive/26f3f17f0d64137a569aa30ad953a59ab6662be2.tar.gz",
-      "hash": "sha256-ddfB/7u6gJk6VjxNOZit/MZssPhnFzC8BI5lfp6TuIk="
+      "revision": "98ad280009bf252197b1ea9f47830b1792c48659",
+      "url": "https://github.com/cachix/pre-commit-hooks.nix/archive/98ad280009bf252197b1ea9f47830b1792c48659.tar.gz",
+      "hash": "sha256-qcyNjaO/v0malsq7dh6Q8xyRVg1Q5GuRKPokD8iQVCM="
     }
   },
   "version": 8
