@@ -23,6 +23,77 @@ For more instructions on how to use OpenTofu refer to the [upstream documentatio
 Since Hetzner Cloud doesn't support NixOS out of the box, the VM was initially spawned as a Debian host and then it was converted to NixOS as per the [provisioning NixOS via SSH tutorial](https://nix.dev/tutorials/nixos/provisioning-remote-machines).
 If in the future we need to create more VMs and do it in a declarative way, we can use [nixos-anywhere](https://github.com/nix-community/nixos-anywhere).
 
+## Dedicated host
+
+The dedicated host (`securitydedi`, [`dedicated/`](./dedicated)) runs the production, staging and support guests as [cloud-hypervisor](https://www.cloudhypervisor.org/) VMs on ZFS volumes.
+Guest names, addresses, sizes and disks are all in [`dedicated/topology.nix`](./dedicated/topology.nix).
+The host itself only runs the VMs, the network, and the agents that ship its metrics and logs to the support guest.
+
+- Guests are ordinary NixOS machines that boot from their own disk ([`dedicated/guests/`](./dedicated/guests)).
+  Deploy them directly with `nixos-rebuild --target-host`, the same way as before; deploying the host doesn't restart them.
+  A changed hypervisor command line or firmware only takes effect on `systemctl restart vm-<name>` on the host.
+  Build them with `nix-build -A dedicated.<host|production|staging|support>.config.system.build.toplevel` from the repository root.
+- IPv6: each guest has a public address in `2a01:4f9:3b:220e:1::/80`.
+- IPv4: the host's address is shared.
+  The host relays HTTPS by SNI (TLS terminates in the guests) and HTTP by `Host` header.
+- SSH: over IPv4, port 22 goes to production, `2200 + <guest id>` to each guest, and 2200 to the host itself.
+  Over IPv6, port 22 reaches every machine on its own address; the guests also listen on their `2200 + <guest id>` port, so `ssh -p 2211 tracker-staging.security.nixos.org` works either way.
+- Serial console, from the host: `socat -,raw,echo=0,escape=0x1d UNIX-CONNECT:/run/vm-<name>/serial.sock` (`Ctrl-]` to exit).
+- Grafana on the support guest only listens locally: `ssh -L 3000:localhost:3000 -p 2212 root@65.21.200.158`.
+
+Deploy the host and the support guest with [`deploy.sh`](./deploy.sh), from the repository root.
+CI only deploys production and staging. Try changes to the host's network with `test` first: a reboot undoes it.
+
+```bash
+infra/deploy.sh test host
+infra/deploy.sh switch support
+```
+
+### Adding a guest
+
+1. Create its zvols on the host, with the sizes from `topology.nix`. They are thick-provisioned: the pool reserves their full size up front.
+
+   ```bash
+   zfs create -o canmount=off -o mountpoint=none -o primarycache=metadata zroot/vms  # once
+   zfs create -V 30G -o volblocksize=16K zroot/vms/support
+   ```
+
+2. Build its installer and copy it to the host, then run it there.
+   It refuses to touch a disk that isn't empty or a guest that is running.
+
+   ```bash
+   NIX_SSHOPTS="-p 2200" nix-copy-closure --to root@65.21.200.158 $(nix-build -A dedicated.install.support)
+   ssh -p 2200 root@65.21.200.158 /nix/store/...-install-support/bin/install-support [--ssh-host-keys DIR]
+   ```
+
+   It leaves the guest's filesystems mounted under `/mnt/vm-<name>`, so you can copy in state before the first boot.
+   Unmount them with `umount -R /mnt/vm-<name>` when done.
+
+3. Set `enable = true` for the guest in `topology.nix` and deploy the host, which starts the VM and routes its traffic.
+   If it has metrics, deploy the support guest too, so it scrapes the guest instead of its old address.
+
+### Moving a tracker from Hetzner Cloud
+
+Staging first, then production. The guests keep the cloud VMs' `stateVersion`, so they run the same Postgres major version and the data directory can be copied as is.
+
+1. Copy the cloud VM's `/etc/ssh/ssh_host_*` to a private directory on the host.
+   The secrets are encrypted to these keys, and `host_keys` lists them.
+2. Install the guest as above with `--ssh-host-keys <that directory>`, but don't enable it yet.
+3. Copy the database while the cloud VM keeps running, from the host (with your SSH agent forwarded):
+
+   ```bash
+   rsync -aH --numeric-ids --delete root@tracker-staging.security.nixos.org:/var/lib/postgresql/ /mnt/vm-staging/var/lib/postgresql/
+   ```
+
+4. On the cloud VM, `systemctl stop nix-security-tracker.target postgresql.service`, run the same `rsync` again, then `poweroff`.
+   Don't delete the VM until the guest works.
+5. `umount -R /mnt/vm-staging`, enable the guest and deploy the host and the support guest.
+6. Point DNS at the dedicated host: the A record to the host's IPv4 address, the AAAA record to the guest's IPv6 address.
+7. Certificates: once DNS has moved, restart the guest's `acme-*` unit for its domain so it gets a certificate instead of the self-signed placeholder.
+8. Update the targets on prometheus.nixos.org: the exporters are only reachable over IPv6 now.
+
+The guest rebuilds the rest of `/var/lib/nix-security-tracker` (the Nixpkgs checkout, the CVE cache, static files) by itself.
+
 ## Deploying the security tracker
 
 Deployments happen automatically via GitHub Actions. Whenever a merge happens on the `main` branch, a GitHub Action runs that updates the staging deployment of the tracker (tracker-staging.security.nixos.org).

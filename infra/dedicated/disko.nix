@@ -1,4 +1,6 @@
 let
+  topology = import ./topology.nix;
+  zvols = builtins.concatMap (guest: guest.disks) (builtins.attrValues topology.guests);
   layout = id: {
     type = "gpt";
     partitions = {
@@ -60,22 +62,30 @@ in
           type = "zfs_fs";
           mountpoint = "/nix/var/nix/db";
         };
-        "microvms" = {
+        # Guest disks, sized in ./topology.nix. Not sparse: the full size is reserved up front, so a
+        # guest fills up its own disk instead of the pool running out under every guest at once.
+        # 16K blocks compress better than 8K on ashift=12.
+        # Data caching happens in the guests; ARC only keeps metadata.
+        "vms" = {
           type = "zfs_fs";
-          mountpoint = "/var/lib/microvms";
+          options = {
+            canmount = "off";
+            mountpoint = "none";
+            primarycache = "metadata";
+          };
         };
-        "microvms/sectracker" = {
-          type = "zfs_volume";
-          size = "200G";
-          options.volblocksize = "16K";
-          options.refreservation = "none";
-        };
-        "microvms/sectracker-staging" = {
-          type = "zfs_volume";
-          size = "150G";
-          options.volblocksize = "16K";
-          options.refreservation = "none";
-        };
+      }
+      // builtins.listToAttrs (
+        map (zvol: {
+          name = "vms/${zvol.zvol}";
+          value = {
+            type = "zfs_volume";
+            inherit (zvol) size;
+            options.volblocksize = "16K";
+          };
+        }) zvols
+      )
+      // {
         "reserved" = {
           type = "zfs_fs";
           options = {

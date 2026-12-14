@@ -8,6 +8,10 @@ in
     ./disko.nix
     ./hardware-configuration.nix
     ../common.nix
+    ./network.nix
+    ./vms.nix
+    ./ingress.nix
+    ./monitoring.nix
   ];
   networking = {
     hostId = "ee244c4b";
@@ -31,6 +35,10 @@ in
   };
 
   services.zfs.autoScrub.enable = true;
+
+  # Guest memory adds up to 46G (see ./topology.nix), so keep ARC from competing with it.
+  # Guests cache their own data; ARC mostly holds metadata (primarycache=metadata on the zvols).
+  boot.kernelParams = [ "zfs.zfs_arc_max=${toString (8 * 1024 * 1024 * 1024)}" ];
 
   system.stateVersion = "25.11";
 }
