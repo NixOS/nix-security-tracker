@@ -7,7 +7,7 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from api.serializers import ErrorDetailSerializer
+import api.serializers
 from shared.auth import can_access_matching_training_data
 from shared.matching_training_data import serializers
 from shared.models.linkage import (
@@ -62,8 +62,8 @@ class MatchingTrainingDataView(ListAPIView):
         ),
         responses={
             200: serializers.CVEDerivationClusterProposal(many=True),
-            401: ErrorDetailSerializer,
-            403: ErrorDetailSerializer,
+            401: api.serializers.ErrorDetail,
+            403: api.serializers.ErrorDetail,
         },
     )
     def get(self, request: Request, *args: object, **kwargs: object) -> Response:

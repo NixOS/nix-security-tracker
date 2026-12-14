@@ -4,11 +4,11 @@ from rest_framework import routers
 
 from api.issues.views import IssueViewSet
 from api.matching.views import MatchingTrainingDataView
-from api.me import CurrentUserView
+from api.me.views import CurrentUserView
 from api.missing_cpes import MissingCPEsView
 from api.notifications.views import NotificationViewSet
 from api.packages.views import PackageExistsView, PackageSearchView
-from api.server_info import ServerInfoView
+from api.server_info.views import ServerInfoView
 from api.subscriptions.views import SubscriptionsViewSet
 from api.suggestions.views import SuggestionViewSet
 from api.tokens.views import TokenManagementView

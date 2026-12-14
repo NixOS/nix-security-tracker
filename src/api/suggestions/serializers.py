@@ -1,5 +1,5 @@
-from drf_spectacular.utils import extend_schema_field, extend_schema_serializer
-from rest_framework import serializers
+from drf_spectacular.utils import extend_schema_field
+from rest_framework import serializers as drf
 
 from shared.cache_suggestions import CachedSuggestion
 from shared.cvss import compute_cvss_fields
@@ -17,83 +17,108 @@ from shared.logs.fetchers import fetch_suggestion_events
 from shared.models.linkage import CVEDerivationClusterProposal
 
 
-class SuggestionReferenceUpdateSerializer(serializers.Serializer):
+class SuggestionStatus(drf.ModelSerializer):
+    """Serializer for suggestion status changes (accept/reject/reset)."""
+
+    rejection_reason = drf.ChoiceField(
+        choices=CVEDerivationClusterProposal.RejectionReason.choices,
+        required=False,
+        allow_null=True,
+        allow_blank=False,
+        help_text="Reason for rejection. Required when status is 'rejected' (unless comment is provided).",
+    )
+
+    class Meta:
+        model = CVEDerivationClusterProposal
+        extra_kwargs = {"status": {"required": True}}
+        fields = ["status", "rejection_reason", "comment"]
+
+    def to_representation(self, instance: CVEDerivationClusterProposal) -> dict:
+        result = super().to_representation(instance)
+        if instance.status != CVEDerivationClusterProposal.Status.REJECTED:
+            result.pop("rejection_reason", None)
+        if not instance.comment:
+            result.pop("comment", None)
+        return result
+
+
+class SuggestionReferenceUpdate(drf.Serializer):
     """Request body for ignore/restore reference PATCH operations."""
 
-    reference_url = serializers.URLField(
+    reference_url = drf.URLField(
         max_length=2048,
         help_text="URL of the reference to ignore or restore.",
     )
-    ignored = serializers.BooleanField(
+    ignored = drf.BooleanField(
         help_text="Set to true to ignore the reference, false to restore it.",
     )
 
 
-class SuggestionMaintainerUpdateSerializer(serializers.Serializer):
+class SuggestionMaintainerUpdate(drf.Serializer):
     """Request body for ignore/restore maintainer PATCH operations."""
 
-    github_id = serializers.IntegerField(
+    github_id = drf.IntegerField(
         help_text="GitHub ID of the maintainer to ignore or restore.",
     )
-    ignored = serializers.BooleanField(
+    ignored = drf.BooleanField(
         help_text="Set to true to ignore the maintainer, false to restore it.",
     )
 
 
-class SuggestionMaintainerAddSerializer(serializers.Serializer):
+class SuggestionMaintainerAdd(drf.Serializer):
     """Request body for adding a maintainer that is not part of the original maintainers."""
 
-    github_handle = serializers.CharField(
+    github_handle = drf.CharField(
         max_length=200,
         help_text="GitHub handle of the maintainer to add.",
     )
 
 
-class SuggestionMaintainerDeleteSerializer(serializers.Serializer):
+class SuggestionMaintainerDelete(drf.Serializer):
     """Request body for deleting a manually added maintainer."""
 
-    github_id = serializers.IntegerField(
+    github_id = drf.IntegerField(
         help_text="GitHub ID of the manually added maintainer to delete.",
     )
 
 
-class SuggestionPackageUpdateSerializer(serializers.Serializer):
+class SuggestionPackageUpdate(drf.Serializer):
     """Request body for ignore/restore package PATCH operations."""
 
-    package_attributes = serializers.ListField(
-        child=serializers.CharField(max_length=255),
+    package_attributes = drf.ListField(
+        child=drf.CharField(max_length=255),
         allow_empty=False,
         help_text="Attribute names to ignore or restore in one go.",
     )
-    ignored = serializers.BooleanField(
+    ignored = drf.BooleanField(
         help_text="True to ignore, false to restore.",
     )
 
 
-class SuggestionPackageAddSerializer(serializers.Serializer):
+class SuggestionPackageAdd(drf.Serializer):
     """Request body for manually adding packages that the matcher did not find."""
 
-    package_attributes = serializers.ListField(
-        child=serializers.CharField(max_length=255),
+    package_attributes = drf.ListField(
+        child=drf.CharField(max_length=255),
         allow_empty=False,
         help_text="Attribute names to add in one go.",
     )
 
 
-class SuggestionPackageDeleteSerializer(serializers.Serializer):
+class SuggestionPackageDelete(drf.Serializer):
     """Query parameters for deleting manually added packages."""
 
-    package_attributes = serializers.ListField(
-        child=serializers.CharField(max_length=255),
+    package_attributes = drf.ListField(
+        child=drf.CharField(max_length=255),
         allow_empty=False,
         help_text="Attribute names of the manually added packages to delete.",
     )
 
 
-class SuggestionCommentSerializer(serializers.Serializer):
+class SuggestionComment(drf.Serializer):
     """Serializer for reading or updating a suggestion comment."""
 
-    comment = serializers.CharField(
+    comment = drf.CharField(
         allow_null=True,
         allow_blank=True,
         required=True,
@@ -102,267 +127,260 @@ class SuggestionCommentSerializer(serializers.Serializer):
     )
 
 
-class SuggestionBundleSerializer(serializers.Serializer):
+class SuggestionBundle(drf.Serializer):
     """Request/response body for adding or removing a suggestion from the issue draft."""
 
-    in_issue_draft = serializers.BooleanField(
+    in_issue_draft = drf.BooleanField(
         help_text="Set to true to add the suggestion to the issue draft, false to remove it.",
     )
 
 
-class BulkResultSerializer(serializers.Serializer):
+class BulkResult(drf.Serializer):
     """Response body for a successful bulk operation."""
 
-    affected = serializers.IntegerField(
+    affected = drf.IntegerField(
         help_text="Number of suggestions the operation was applied to.",
     )
 
 
-class BulkErrorSerializer(serializers.Serializer):
+class BulkError(drf.Serializer):
     """
     Response body for a bulk operation rejected by at least one selected suggestion.
 
     Bulk operations are all-or-nothing: when this is returned, nothing was modified.
     """
 
-    detail = serializers.CharField(
+    detail = drf.CharField(
         help_text="Human readable summary of the failure.",
     )
-    reasons = serializers.DictField(
-        child=serializers.DictField(
-            child=serializers.ListField(child=serializers.CharField())
-        ),
+    reasons = drf.DictField(
+        child=drf.DictField(child=drf.ListField(child=drf.CharField())),
         help_text=(
             "Reasons why the operation was refused, keyed by suggestion id, then by field name."
         ),
     )
 
 
-class IssueDraftPublishSerializer(serializers.Serializer):
+class IssueDraftPublish(drf.Serializer):
     """Request body for publishing the issue draft (all bundled suggestions) as one issue."""
 
-    title = serializers.CharField(
+    title = drf.CharField(
         max_length=500,
         help_text="Title of the GitHub issue to create from the bundled suggestions.",
     )
 
 
-class MetricHumanReadableItemSerializer(serializers.Serializer):
-    label = serializers.CharField()
-    value = serializers.CharField()
+class MetricHumanReadableItem(drf.Serializer):
+    label = drf.CharField()
+    value = drf.CharField()
 
 
-class MetricSerializer(serializers.Serializer):
-    format = serializers.CharField()
-    vector_string = serializers.CharField()
-    base_score = serializers.FloatField(allow_null=True)
-    base_severity = serializers.CharField(allow_null=True)
-    human_readable = MetricHumanReadableItemSerializer(many=True, allow_null=True)
+class Metric(drf.Serializer):
+    format = drf.CharField()
+    vector_string = drf.CharField()
+    base_score = drf.FloatField(allow_null=True)
+    base_severity = drf.CharField(allow_null=True)
+    human_readable = MetricHumanReadableItem(many=True, allow_null=True)
 
 
-class MaintainerSerializer(serializers.Serializer):
-    name = serializers.CharField(allow_null=True)
-    email = serializers.CharField(allow_null=True)
-    github = serializers.CharField()
-    matrix = serializers.CharField(allow_null=True)
-    github_id = serializers.IntegerField()
+class Maintainer(drf.Serializer):
+    name = drf.CharField(allow_null=True)
+    email = drf.CharField(allow_null=True)
+    github = drf.CharField()
+    matrix = drf.CharField(allow_null=True)
+    github_id = drf.IntegerField()
 
 
-class SuggestionPackageOnBranchSerializer(serializers.Serializer):
-    version = serializers.CharField(allow_null=True)
-    status = serializers.CharField(allow_null=True)
-    updated = serializers.DateTimeField(allow_null=True)
-    src_position = serializers.CharField(allow_null=True)
+class SuggestionPackageOnBranch(drf.Serializer):
+    version = drf.CharField(allow_null=True)
+    status = drf.CharField(allow_null=True)
+    updated = drf.DateTimeField(allow_null=True)
+    src_position = drf.CharField(allow_null=True)
 
 
-class SuggestionPackageSerializer(serializers.Serializer):
-    branches = serializers.DictField(child=SuggestionPackageOnBranchSerializer())
-    derivation_ids = serializers.ListField(child=serializers.IntegerField())
-    maintainer_ids = serializers.ListField(
-        child=serializers.IntegerField(),
+class SuggestionPackage(drf.Serializer):
+    branches = drf.DictField(child=SuggestionPackageOnBranch())
+    derivation_ids = drf.ListField(child=drf.IntegerField())
+    maintainer_ids = drf.ListField(
+        child=drf.IntegerField(),
         help_text="GitHub IDs of the package maintainers, with details at the suggestion top level.",
     )
-    description = serializers.CharField(allow_null=True)
+    description = drf.CharField(allow_null=True)
 
 
-class SuggestionStatusPackageSerializer(serializers.Serializer):
+class SuggestionStatusPackage(drf.Serializer):
     """A package of a suggestion, along with whether it is ignored."""
 
-    package = SuggestionPackageSerializer()
-    status = serializers.ChoiceField(
+    package = SuggestionPackage()
+    status = drf.ChoiceField(
         choices=[status.value for status in CachedSuggestion.PackageStatus]
     )
-    added = serializers.BooleanField(
+    added = drf.BooleanField(
         help_text="Added by hand rather than found by the matcher. Such packages can be deleted, but not ignored."
     )
 
 
-class SuggestionStatusPackagesSerializer(serializers.DictField):
+class SuggestionStatusPackages(drf.DictField):
     """Packages of a suggestion, keyed by attribute."""
 
-    child = SuggestionStatusPackageSerializer()
+    child = SuggestionStatusPackage()
 
 
-class PackageGroupSerializer(serializers.Serializer):
+class PackageGroup(drf.Serializer):
     """Attributes that belong to the same package."""
 
-    package_id = serializers.IntegerField()
-    name = serializers.CharField()
-    homepage = serializers.CharField(allow_null=True)
-    description = serializers.CharField(allow_null=True)
-    attributes = serializers.ListField(child=serializers.CharField())
+    package_id = drf.IntegerField()
+    name = drf.CharField()
+    homepage = drf.CharField(allow_null=True)
+    description = drf.CharField(allow_null=True)
+    attributes = drf.ListField(child=drf.CharField())
 
 
-class SuggestionAffectedProductSerializer(serializers.Serializer):
-    name = serializers.CharField()
-    version_constraints = serializers.ListField(
-        child=serializers.ListField(child=serializers.CharField())
-    )
-    cpes = serializers.ListField(child=serializers.CharField())
+class SuggestionAffectedProduct(drf.Serializer):
+    name = drf.CharField()
+    version_constraints = drf.ListField(child=drf.ListField(child=drf.CharField()))
+    cpes = drf.ListField(child=drf.CharField())
 
 
-class SuggestionUrlReferenceSerializer(serializers.Serializer):
-    url = serializers.CharField()
-    name = serializers.CharField()
-    tags = serializers.ListField(child=serializers.CharField())
+class SuggestionUrlReference(drf.Serializer):
+    url = drf.CharField()
+    name = drf.CharField()
+    tags = drf.ListField(child=drf.CharField())
 
 
-class SuggestionStatusUrlReferenceSerializer(serializers.Serializer):
+class SuggestionStatusUrlReference(drf.Serializer):
     """A URL reference of a suggestion, along with whether it is ignored."""
 
-    reference = SuggestionUrlReferenceSerializer()
-    status = serializers.ChoiceField(
+    reference = SuggestionUrlReference()
+    status = drf.ChoiceField(
         choices=[status.value for status in CachedSuggestion.UrlReferenceStatus]
     )
 
 
-class SuggestionStatusUrlReferencesSerializer(serializers.DictField):
+class SuggestionStatusUrlReferences(drf.DictField):
     """URL references of a suggestion, keyed by URL."""
 
-    child = SuggestionStatusUrlReferenceSerializer()
+    child = SuggestionStatusUrlReference()
 
 
-class SuggestionStatusMaintainerSerializer(serializers.Serializer):
+class SuggestionStatusMaintainer(drf.Serializer):
     """A maintainer of a suggestion, along with whether it is ignored or added by hand."""
 
-    maintainer = MaintainerSerializer()
-    status = serializers.ChoiceField(
+    maintainer = Maintainer()
+    status = drf.ChoiceField(
         choices=[status.value for status in CachedSuggestion.MaintainerStatus]
     )
-    orphan = serializers.BooleanField(
+    orphan = drf.BooleanField(
         help_text="Whether this original maintainer no longer has any active package. Always false for maintainers added by hand.",
     )
 
 
-class SuggestionStatusMaintainersSerializer(serializers.DictField):
+class SuggestionStatusMaintainers(drf.DictField):
     """Maintainers of a suggestion, keyed by GitHub ID."""
 
-    child = SuggestionStatusMaintainerSerializer()
+    child = SuggestionStatusMaintainer()
 
 
-class ActivityLogReferenceSerializer(serializers.Serializer):
-    url = serializers.CharField()
-    name = serializers.CharField(allow_null=True)
+class ActivityLogReference(drf.Serializer):
+    url = drf.CharField()
+    name = drf.CharField(allow_null=True)
 
 
-class ActivityLogEntrySerializer(serializers.Serializer):
-    action = serializers.CharField()
-    timestamp = serializers.DateTimeField()
-    username = serializers.CharField(allow_null=True)
-    status_value = serializers.CharField(allow_null=True, default=None)
-    rejection_reason = serializers.CharField(allow_null=True, default=None)
-    package_names = serializers.ListField(child=serializers.CharField(), default=list)
-    maintainers = MaintainerSerializer(many=True, default=list)
-    references = ActivityLogReferenceSerializer(many=True, default=list)
+class ActivityLogEntry(drf.Serializer):
+    action = drf.CharField()
+    timestamp = drf.DateTimeField()
+    username = drf.CharField(allow_null=True)
+    status_value = drf.CharField(allow_null=True, default=None)
+    rejection_reason = drf.CharField(allow_null=True, default=None)
+    package_names = drf.ListField(child=drf.CharField(), default=list)
+    maintainers = Maintainer(many=True, default=list)
+    references = ActivityLogReference(many=True, default=list)
 
 
-class SuggestionSerializer(serializers.Serializer):
+class Suggestion(drf.Serializer):
     """Suggestion (proposal linking a CVE to derivations)."""
 
-    id = serializers.IntegerField(source="pk")
-    status = serializers.ChoiceField(
-        choices=CVEDerivationClusterProposal.Status.choices
-    )
-    rejection_reason = serializers.ChoiceField(
+    id = drf.IntegerField(source="pk")
+    status = drf.ChoiceField(choices=CVEDerivationClusterProposal.Status.choices)
+    rejection_reason = drf.ChoiceField(
         choices=CVEDerivationClusterProposal.RejectionReason.choices,
         allow_null=True,
         required=False,
     )
-    comment = serializers.CharField(allow_null=True, required=False)
-    in_issue_draft = serializers.BooleanField()
-    issue_code = serializers.CharField(
+    comment = drf.CharField(allow_null=True, required=False)
+    in_issue_draft = drf.BooleanField()
+    issue_code = drf.CharField(
         source="nixpkgs_issue.code", allow_null=True, required=False
     )
 
     # Fields from the cached payload
-    cve_id = serializers.SerializerMethodField()
-    title = serializers.SerializerMethodField()
-    description = serializers.SerializerMethodField()
-    affected_products = serializers.SerializerMethodField()
-    packages = serializers.SerializerMethodField()
-    unavailable_packages = serializers.SerializerMethodField()
+    cve_id = drf.SerializerMethodField()
+    title = drf.SerializerMethodField()
+    description = drf.SerializerMethodField()
+    affected_products = drf.SerializerMethodField()
+    packages = drf.SerializerMethodField()
+    unavailable_packages = drf.SerializerMethodField()
     # for UI grouping.
-    attribute_package_groups = serializers.SerializerMethodField()
-    metrics = serializers.SerializerMethodField()
-    maintainers = serializers.SerializerMethodField()
-    url_references = serializers.SerializerMethodField()
+    attribute_package_groups = drf.SerializerMethodField()
+    metrics = drf.SerializerMethodField()
+    maintainers = drf.SerializerMethodField()
+    url_references = drf.SerializerMethodField()
 
     # Optional inlined activity log.
     # Null unless requested via the `activity_log` query param.
     # Lets the frontend seed the activity-log query as initial data and avoid a separate request per suggestion.
-    activity_log = serializers.SerializerMethodField(allow_null=True)
+    activity_log = drf.SerializerMethodField(allow_null=True)
 
     def _payload(self, obj: CVEDerivationClusterProposal) -> dict:
         return obj.cached.payload
 
-    @extend_schema_field(serializers.CharField())
+    @extend_schema_field(drf.CharField())
     def get_cve_id(self, obj: CVEDerivationClusterProposal) -> str:
         return self._payload(obj)["cve_id"]
 
-    @extend_schema_field(serializers.CharField())
+    @extend_schema_field(drf.CharField())
     def get_title(self, obj: CVEDerivationClusterProposal) -> str:
         return self._payload(obj)["title"]
 
-    @extend_schema_field(serializers.CharField(allow_null=True))
+    @extend_schema_field(drf.CharField(allow_null=True))
     def get_description(self, obj: CVEDerivationClusterProposal) -> str | None:
         return self._payload(obj)["description"]
 
-    @extend_schema_field(SuggestionAffectedProductSerializer(many=True))
+    @extend_schema_field(SuggestionAffectedProduct(many=True))
     def get_affected_products(self, obj: CVEDerivationClusterProposal) -> list:
         data = self._payload(obj)["affected_products"]
         return [
-            SuggestionAffectedProductSerializer(v | {"name": k}).data
-            for k, v in data.items()
+            SuggestionAffectedProduct(v | {"name": k}).data for k, v in data.items()
         ]
 
-    @extend_schema_field(SuggestionStatusPackagesSerializer())
+    @extend_schema_field(SuggestionStatusPackages())
     def get_packages(self, obj: CVEDerivationClusterProposal) -> dict:
-        return SuggestionStatusPackagesSerializer().to_representation(
+        return SuggestionStatusPackages().to_representation(
             self._payload(obj)["packages"]
         )
 
     @extend_schema_field(
-        serializers.ListField(
-            child=serializers.CharField(),
+        drf.ListField(
+            child=drf.CharField(),
             help_text="Packages added by hand that are currently not in any tracked channel.",
         )
     )
     def get_unavailable_packages(self, obj: CVEDerivationClusterProposal) -> list[str]:
         return self._payload(obj)["unavailable_packages"]
 
-    @extend_schema_field(PackageGroupSerializer(many=True))
+    @extend_schema_field(PackageGroup(many=True))
     def get_attribute_package_groups(self, obj: CVEDerivationClusterProposal) -> list:
         data = self._payload(obj)["attribute_package_groups"]
-        return list(PackageGroupSerializer(data, many=True).data)
+        return list(PackageGroup(data, many=True).data)
 
-    @extend_schema_field(MetricSerializer(many=True))
+    @extend_schema_field(Metric(many=True))
     def get_metrics(self, obj: CVEDerivationClusterProposal) -> list:
         metrics = self._payload(obj)["metrics"]
         result = []
         for m in metrics:
             fields = compute_cvss_fields(m)
             result.append(
-                MetricSerializer(
+                Metric(
                     {
                         "format": m.get("format"),
                         "vector_string": m.get("vector_string"),
@@ -374,19 +392,19 @@ class SuggestionSerializer(serializers.Serializer):
             )
         return result
 
-    @extend_schema_field(SuggestionStatusMaintainersSerializer())
+    @extend_schema_field(SuggestionStatusMaintainers())
     def get_maintainers(self, obj: CVEDerivationClusterProposal) -> dict:
-        return SuggestionStatusMaintainersSerializer().to_representation(
+        return SuggestionStatusMaintainers().to_representation(
             self._payload(obj)["maintainers"]
         )
 
-    @extend_schema_field(SuggestionStatusUrlReferencesSerializer())
+    @extend_schema_field(SuggestionStatusUrlReferences())
     def get_url_references(self, obj: CVEDerivationClusterProposal) -> dict:
-        return SuggestionStatusUrlReferencesSerializer().to_representation(
+        return SuggestionStatusUrlReferences().to_representation(
             self._payload(obj)["url_references"]
         )
 
-    @extend_schema_field(ActivityLogEntrySerializer(many=True))
+    @extend_schema_field(ActivityLogEntry(many=True))
     def get_activity_log(self, obj: CVEDerivationClusterProposal) -> list | None:
         if not self.context.get("include_activity_log"):
             return None
@@ -396,7 +414,7 @@ class SuggestionSerializer(serializers.Serializer):
         else:
             # Single-object fallback (e.g. retrieve) when no batched map is provided.
             data = build_activity_log_map([obj.pk]).get(obj.pk, [])
-        return list(ActivityLogEntrySerializer(data, many=True).data)
+        return list(ActivityLogEntry(data, many=True).data)
 
     def to_representation(self, instance: CVEDerivationClusterProposal) -> dict:
         result = super().to_representation(instance)
@@ -409,19 +427,19 @@ class SuggestionSerializer(serializers.Serializer):
         return result
 
 
-class SharedPackageSerializer(serializers.Serializer):
+class SharedPackage(drf.Serializer):
     """The status every selected suggestion gives a package."""
 
-    status = serializers.ChoiceField(
+    status = drf.ChoiceField(
         choices=[status.value for status in CachedSuggestion.PackageStatus]
     )
 
 
-class SharedMaintainerSerializer(serializers.Serializer):
+class SharedMaintainer(drf.Serializer):
     """A maintainer every selected suggestion came with, with the same status."""
 
-    maintainer = MaintainerSerializer()
-    status = serializers.ChoiceField(
+    maintainer = Maintainer()
+    status = drf.ChoiceField(
         choices=[
             CachedSuggestion.MaintainerStatus.ACTIVE.value,
             CachedSuggestion.MaintainerStatus.IGNORED.value,
@@ -429,36 +447,35 @@ class SharedMaintainerSerializer(serializers.Serializer):
     )
 
 
-@extend_schema_serializer(component_name="SuggestionSharedState")
-class SuggestionSharedStateSerializer(serializers.Serializer):
+class SuggestionSharedState(drf.Serializer):
     """
     What a whole selection of suggestions has in common, source for allowed bulk operations.
     """
 
-    status = serializers.ChoiceField(
+    status = drf.ChoiceField(
         choices=CVEDerivationClusterProposal.Status.choices,
         allow_null=True,
         help_text="The status shared by the whole selection, null when they differ.",
     )
-    in_issue_draft = serializers.BooleanField(
+    in_issue_draft = drf.BooleanField(
         allow_null=True,
         help_text="Whether the whole selection is in the issue draft, or out of it, null when it is mixed.",
     )
-    comment = serializers.CharField(
+    comment = drf.CharField(
         allow_null=True,
         allow_blank=True,
         help_text="The comment shared by the whole selection, empty when they all hold none, null when they differ.",
     )
-    packages = serializers.DictField(
-        child=SharedPackageSerializer(),
+    packages = drf.DictField(
+        child=SharedPackage(),
         help_text="Packages every selected suggestion holds with the same status, keyed by attribute.",
     )
-    maintainers = serializers.DictField(
-        child=SharedMaintainerSerializer(),
+    maintainers = drf.DictField(
+        child=SharedMaintainer(),
         help_text="Maintainers every selected suggestion came with, with the same status, keyed by GitHub ID. Maintainers added by hand are left out.",
     )
-    url_references = serializers.DictField(
-        child=SuggestionStatusUrlReferenceSerializer(),
+    url_references = drf.DictField(
+        child=SuggestionStatusUrlReference(),
         help_text="URL references every selected suggestion holds with the same status, keyed by URL.",
     )
 

@@ -10,14 +10,14 @@ from rest_framework.permissions import AllowAny
 from rest_framework.request import Request
 from rest_framework.response import Response
 
-from api.issues.serializers import IssueSerializer
+import api.serializers
+from api.issues import serializers
 from api.params import (
     ACTIVITY_LOG_PARAMETER,
     EXPAND_PARAMETER,
     activity_log_requested,
     parse_expand_fields,
 )
-from api.serializers import ErrorDetailSerializer
 from api.suggestions.serializers import build_activity_log_map
 from shared.models import (
     NIXPKGS_ISSUE_CODE_REGEX,
@@ -50,7 +50,7 @@ class IssueFilterSet(filters.FilterSet):
 
 class IssueViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericViewSet):
     queryset = NixpkgsIssue.objects.all()
-    serializer_class = IssueSerializer
+    serializer_class = serializers.Issue
     pagination_class = IssuePagination
     filter_backends = [filters.DjangoFilterBackend]
     filterset_class = IssueFilterSet
@@ -102,7 +102,7 @@ class IssueViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericViewSet):
             "List all Nixpkgs security issues, sorted by most recently created first. "
         ),
         parameters=[EXPAND_PARAMETER, ACTIVITY_LOG_PARAMETER],
-        responses={200: IssueSerializer(many=True)},
+        responses={200: serializers.Issue(many=True)},
     )
     def list(self, request: Request) -> Response:
         queryset = self.filter_queryset(self.get_queryset())
@@ -123,7 +123,7 @@ class IssueViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericViewSet):
         operation_id="getIssue",
         description=("Get full details of a Nixpkgs security issue. "),
         parameters=[EXPAND_PARAMETER, ACTIVITY_LOG_PARAMETER],
-        responses={200: IssueSerializer, 404: ErrorDetailSerializer},
+        responses={200: serializers.Issue, 404: api.serializers.ErrorDetail},
     )
     def retrieve(self, request: Request, code: str) -> Response:
         instance = self.get_object()

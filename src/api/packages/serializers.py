@@ -1,23 +1,23 @@
-from rest_framework import serializers
+from rest_framework import serializers as drf
 
-from api.suggestions.serializers import PackageGroupSerializer
+import api.suggestions.serializers
 from shared.models.package import Package
 
 
-class PackageExistsSerializer(serializers.Serializer):
-    exists = serializers.BooleanField(
+class PackageExists(drf.Serializer):
+    exists = drf.BooleanField(
         help_text="Whether a package with this attribute name currently exists in Nixpkgs."
     )
 
 
-class PackageSearchQuerySerializer(serializers.Serializer):
-    q = serializers.CharField(
+class PackageSearchQuery(drf.Serializer):
+    q = drf.CharField(
         min_length=2,
         max_length=255,
         trim_whitespace=True,
         help_text="Attribute path or package name to search for. Prefix matches come first, then fuzzy matches.",
     )
-    limit = serializers.IntegerField(
+    limit = drf.IntegerField(
         min_value=1,
         max_value=50,
         default=20,
@@ -25,19 +25,19 @@ class PackageSearchQuerySerializer(serializers.Serializer):
     )
 
 
-class PackageSearchAttributeSerializer(serializers.Serializer):
-    homepage = serializers.URLField(allow_null=True)
-    description = serializers.CharField(allow_null=True)
+class PackageSearchAttribute(drf.Serializer):
+    homepage = drf.URLField(allow_null=True)
+    description = drf.CharField(allow_null=True)
 
 
-class PackageSearchResponseSerializer(serializers.Serializer):
+class PackageSearchResponse(drf.Serializer):
     """Mirrors the `packages` / `attribute_package_groups` pair returned for suggestions."""
 
-    packages = serializers.DictField(
-        child=PackageSearchAttributeSerializer(),
+    packages = drf.DictField(
+        child=PackageSearchAttribute(),
         help_text="Matching attributes keyed by attribute path, best match first.",
     )
-    attribute_package_groups = PackageGroupSerializer(
+    attribute_package_groups = api.suggestions.serializers.PackageGroup(
         many=True, help_text="Packages the attributes belong to, best match first."
     )
 
@@ -47,7 +47,7 @@ class PackageSearchResponseSerializer(serializers.Serializer):
         prefix_matches: list[Package],
         fuzzy_matches: list[Package],
         limit: int,
-    ) -> "PackageSearchResponseSerializer":
+    ) -> "PackageSearchResponse":
         """
         Prefix matches first, then fuzzy matches, each in their own ranking.
         A package found by both searches is listed once, as a prefix match.

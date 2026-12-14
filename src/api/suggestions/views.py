@@ -10,9 +10,8 @@ from django_filters import rest_framework as filters
 from drf_spectacular.utils import (
     OpenApiParameter,
     extend_schema,
-    extend_schema_serializer,
 )
-from rest_framework import serializers, viewsets
+from rest_framework import viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import MethodNotAllowed
 from rest_framework.exceptions import ValidationError as DRFValidationError
@@ -23,34 +22,14 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from api.issues.serializers import IssueSerializer
+import api.issues.serializers
+import api.serializers
 from api.params import (
     ACTIVITY_LOG_PARAMETER,
     activity_log_requested,
 )
-from api.serializers import ErrorDetailSerializer
-from api.suggestions.serializers import (
-    ActivityLogEntrySerializer,
-    BulkErrorSerializer,
-    BulkResultSerializer,
-    IssueDraftPublishSerializer,
-    MaintainerSerializer,
-    SuggestionBundleSerializer,
-    SuggestionCommentSerializer,
-    SuggestionMaintainerAddSerializer,
-    SuggestionMaintainerDeleteSerializer,
-    SuggestionMaintainerUpdateSerializer,
-    SuggestionPackageAddSerializer,
-    SuggestionPackageDeleteSerializer,
-    SuggestionPackageUpdateSerializer,
-    SuggestionReferenceUpdateSerializer,
-    SuggestionSerializer,
-    SuggestionSharedStateSerializer,
-    SuggestionStatusMaintainersSerializer,
-    SuggestionStatusPackagesSerializer,
-    SuggestionStatusUrlReferencesSerializer,
-    build_activity_log_map,
-)
+from api.suggestions import serializers
+from api.suggestions.serializers import build_activity_log_map
 from api.throttling import BulkRateThrottle
 from shared.auth import user_can_edit_suggestion
 from shared.models import CVEDerivationClusterProposal, NixpkgsIssue
@@ -64,32 +43,6 @@ from shared.models.linkage import (
 class CanEditSuggestion(BasePermission):
     def has_permission(self, request: Request, view: APIView) -> bool:  # pyright: ignore[reportIncompatibleMethodOverride]
         return user_can_edit_suggestion(request.user)
-
-
-@extend_schema_serializer(component_name="SuggestionStatus")
-class SuggestionStatusSerializer(serializers.ModelSerializer):
-    """Serializer for suggestion status changes (accept/reject/reset)."""
-
-    rejection_reason = serializers.ChoiceField(
-        choices=CVEDerivationClusterProposal.RejectionReason.choices,
-        required=False,
-        allow_null=True,
-        allow_blank=False,
-        help_text="Reason for rejection. Required when status is 'rejected' (unless comment is provided).",
-    )
-
-    class Meta:
-        model = CVEDerivationClusterProposal
-        extra_kwargs = {"status": {"required": True}}
-        fields = ["status", "rejection_reason", "comment"]
-
-    def to_representation(self, instance: CVEDerivationClusterProposal) -> dict:
-        result = super().to_representation(instance)
-        if instance.status != CVEDerivationClusterProposal.Status.REJECTED:
-            result.pop("rejection_reason", None)
-        if not instance.comment:
-            result.pop("comment", None)
-        return result
 
 
 class SuggestionPagination(PageNumberPagination):
@@ -209,7 +162,7 @@ BULK_FILTER_PARAMETERS = [
 
 class SuggestionViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericViewSet):
     queryset = CVEDerivationClusterProposal.objects.all()
-    serializer_class = SuggestionSerializer
+    serializer_class = serializers.Suggestion
     pagination_class = SuggestionPagination
     filter_backends = [filters.DjangoFilterBackend]
     filterset_class = SuggestionFilterSet
@@ -307,7 +260,7 @@ class SuggestionViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericView
             affected = operation(queryset)
         except BulkValidationError as error:
             return Response(
-                BulkErrorSerializer(
+                serializers.BulkError(
                     {
                         "detail": error.detail
                         or "Some of the selected suggestions do not accept this operation, so none was modified.",
@@ -322,7 +275,7 @@ class SuggestionViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericView
             # telling which suggestion refused. It is still a validation failure, so it
             # is reported as one rather than as a server error.
             return Response(
-                BulkErrorSerializer(
+                serializers.BulkError(
                     {
                         "detail": " ".join(error.messages),
                         "reasons": {},
@@ -330,7 +283,7 @@ class SuggestionViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericView
                 ).data,
                 status=400,
             )
-        return Response(BulkResultSerializer({"affected": affected}).data)
+        return Response(serializers.BulkResult({"affected": affected}).data)
 
     def get_serializer_context(self) -> dict:
         context = super().get_serializer_context()
@@ -344,8 +297,8 @@ class SuggestionViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericView
         description="List all suggestions (proposals linking CVEs to derivations), paginated and sorted by most recently modified or created first.",
         parameters=[ACTIVITY_LOG_PARAMETER],
         responses={
-            200: SuggestionSerializer(many=True),
-            400: ErrorDetailSerializer,
+            200: serializers.Suggestion(many=True),
+            400: api.serializers.ErrorDetail,
         },
     )
     def list(self, request: Request) -> Response:
@@ -369,7 +322,7 @@ class SuggestionViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericView
         operation_id="getSuggestion",
         description="Get full details of a suggestion (proposal linking CVEs to derivations).",
         parameters=[ACTIVITY_LOG_PARAMETER],
-        responses={200: SuggestionSerializer, 404: ErrorDetailSerializer},
+        responses={200: serializers.Suggestion, 404: api.serializers.ErrorDetail},
     )
     def retrieve(self, request: Request, pk: int) -> Response:
         instance = self.get_object()
@@ -384,7 +337,7 @@ class SuggestionViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericView
         operation_id="getSuggestionByCve",
         description="Get full details of a suggestion (proposal linking CVEs to derivations) by its CVE ID.",
         parameters=[ACTIVITY_LOG_PARAMETER],
-        responses={200: SuggestionSerializer, 404: ErrorDetailSerializer},
+        responses={200: serializers.Suggestion, 404: api.serializers.ErrorDetail},
     )
     @action(detail=False, methods=["get"], url_path="by-cve/(?P<cve_id>[^/]+)")
     def by_cve(self, request: Request, cve_id: str) -> Response:
@@ -400,24 +353,24 @@ class SuggestionViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericView
         methods=["get"],
         operation_id="getSuggestionStatus",
         description="Get the current status of a suggestion (proposal linking CVEs to derivations).",
-        responses={200: SuggestionStatusSerializer, 404: ErrorDetailSerializer},
+        responses={200: serializers.SuggestionStatus, 404: api.serializers.ErrorDetail},
     )
     @extend_schema(
         methods=["post"],
         operation_id="changeSuggestionStatus",
         description="Change the status of a suggestion (accept, reject, or reset to pending).",
-        request=SuggestionStatusSerializer,
+        request=serializers.SuggestionStatus,
         responses={
-            200: SuggestionStatusSerializer,
-            400: ErrorDetailSerializer,
-            404: ErrorDetailSerializer,
+            200: serializers.SuggestionStatus,
+            400: api.serializers.ErrorDetail,
+            404: api.serializers.ErrorDetail,
         },
     )
     @action(
         detail=True,
         methods=["get", "post"],
         url_path="status",
-        serializer_class=SuggestionStatusSerializer,
+        serializer_class=serializers.SuggestionStatus,
     )
     def status(self, request: Request, pk: int) -> Response:
         if request.method == "GET":
@@ -435,19 +388,19 @@ class SuggestionViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericView
     @extend_schema(
         operation_id="bundleSuggestion",
         description=("Add or remove an accepted suggestion from the issue draft."),
-        request=SuggestionBundleSerializer,
+        request=serializers.SuggestionBundle,
         responses={
-            200: SuggestionBundleSerializer,
-            400: ErrorDetailSerializer,
-            403: ErrorDetailSerializer,
-            404: ErrorDetailSerializer,
+            200: serializers.SuggestionBundle,
+            400: api.serializers.ErrorDetail,
+            403: api.serializers.ErrorDetail,
+            404: api.serializers.ErrorDetail,
         },
     )
     @action(
         detail=True,
         methods=["patch"],
         url_path="bundle",
-        serializer_class=SuggestionBundleSerializer,
+        serializer_class=serializers.SuggestionBundle,
     )
     def bundle(self, request: Request, pk: int) -> Response:
         serializer = self.get_serializer(data=request.data)
@@ -467,17 +420,17 @@ class SuggestionViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericView
         ),
         request=None,
         responses={
-            201: IssueSerializer,
-            400: ErrorDetailSerializer,
-            403: ErrorDetailSerializer,
-            404: ErrorDetailSerializer,
+            201: api.issues.serializers.Issue,
+            400: api.serializers.ErrorDetail,
+            403: api.serializers.ErrorDetail,
+            404: api.serializers.ErrorDetail,
         },
     )
     @action(
         detail=True,
         methods=["post"],
         url_path="publish",
-        serializer_class=IssueSerializer,
+        serializer_class=api.issues.serializers.Issue,
     )
     def publish(self, request: Request, pk: int) -> Response:
         instance = self.get_object()
@@ -493,23 +446,23 @@ class SuggestionViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericView
             or "Security issue"
         )
         issue = NixpkgsIssue.publish_suggestions([instance], title)
-        return Response(IssueSerializer(issue).data, status=201)
+        return Response(api.issues.serializers.Issue(issue).data, status=201)
 
     @extend_schema(
         operation_id="publishIssueDraft",
         description="Publish all suggestions currently in the issue draft as a single GitHub issue.",
-        request=IssueDraftPublishSerializer,
+        request=serializers.IssueDraftPublish,
         responses={
-            201: IssueSerializer,
-            400: ErrorDetailSerializer,
-            403: ErrorDetailSerializer,
+            201: api.issues.serializers.Issue,
+            400: api.serializers.ErrorDetail,
+            403: api.serializers.ErrorDetail,
         },
     )
     @action(
         detail=False,
         methods=["post"],
         url_path="issue_draft/publish",
-        serializer_class=IssueDraftPublishSerializer,
+        serializer_class=serializers.IssueDraftPublish,
     )
     def publish_issue_draft(self, request: Request) -> Response:
         serializer = self.get_serializer(data=request.data)
@@ -526,13 +479,13 @@ class SuggestionViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericView
         issue = NixpkgsIssue.publish_suggestions(
             suggestions, serializer.validated_data["title"]
         )
-        return Response(IssueSerializer(issue).data, status=201)
+        return Response(api.issues.serializers.Issue(issue).data, status=201)
 
     @extend_schema(
         operation_id="resetIssueDraft",
         description="Remove all suggestions from the issue draft.",
         request=None,
-        responses={204: None, 403: ErrorDetailSerializer},
+        responses={204: None, 403: api.serializers.ErrorDetail},
     )
     @action(detail=False, methods=["post"], url_path="issue_draft/reset")
     def reset_issue_draft(self, request: Request) -> Response:
@@ -545,47 +498,50 @@ class SuggestionViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericView
         operation_id="getSuggestionActivityLog",
         description="Get the activity log for a suggestion (creation, status changes, package/maintainer/reference edits).",
         responses={
-            200: ActivityLogEntrySerializer(many=True),
-            404: ErrorDetailSerializer,
+            200: serializers.ActivityLogEntry(many=True),
+            404: api.serializers.ErrorDetail,
         },
     )
     @action(
         detail=True,
         methods=["get"],
         url_path="activity_log",
-        serializer_class=ActivityLogEntrySerializer,
+        serializer_class=serializers.ActivityLogEntry,
         permission_classes=[AllowAny],
         pagination_class=None,
     )
     def activity_log(self, request: Request, pk: int) -> Response:
         instance = self.get_object()
         data = build_activity_log_map([instance.pk]).get(instance.pk, [])
-        serializer = ActivityLogEntrySerializer(data, many=True)
+        serializer = serializers.ActivityLogEntry(data, many=True)
         return Response(serializer.data)
 
     @extend_schema(
         methods=["get"],
         operation_id="getSuggestionComment",
         description="Get the current comment for a suggestion.",
-        responses={200: SuggestionCommentSerializer, 404: ErrorDetailSerializer},
+        responses={
+            200: serializers.SuggestionComment,
+            404: api.serializers.ErrorDetail,
+        },
     )
     @extend_schema(
         methods=["patch"],
         operation_id="updateSuggestionComment",
         description="Update the comment for a suggestion. Send an empty string to clear it.",
-        request=SuggestionCommentSerializer,
+        request=serializers.SuggestionComment,
         responses={
-            200: SuggestionCommentSerializer,
-            400: ErrorDetailSerializer,
-            403: ErrorDetailSerializer,
-            404: ErrorDetailSerializer,
+            200: serializers.SuggestionComment,
+            400: api.serializers.ErrorDetail,
+            403: api.serializers.ErrorDetail,
+            404: api.serializers.ErrorDetail,
         },
     )
     @action(
         detail=True,
         methods=["get", "patch"],
         url_path="comment",
-        serializer_class=SuggestionCommentSerializer,
+        serializer_class=serializers.SuggestionComment,
     )
     def comment(self, request: Request, pk: int) -> Response:
         if request.method == "GET":
@@ -605,27 +561,27 @@ class SuggestionViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericView
         operation_id="getSuggestionReferences",
         description="Get the URL references of a suggestion, keyed by URL, with their status (active, ignored).",
         responses={
-            200: SuggestionStatusUrlReferencesSerializer(),
-            404: ErrorDetailSerializer,
+            200: serializers.SuggestionStatusUrlReferences(),
+            404: api.serializers.ErrorDetail,
         },
     )
     @extend_schema(
         methods=["patch"],
         operation_id="updateSuggestionReference",
         description="Ignore or restore a URL reference. Send `ignored: true` to ignore, `ignored: false` to restore.",
-        request=SuggestionReferenceUpdateSerializer,
+        request=serializers.SuggestionReferenceUpdate,
         responses={
             204: None,
-            400: ErrorDetailSerializer,
-            403: ErrorDetailSerializer,
-            404: ErrorDetailSerializer,
+            400: api.serializers.ErrorDetail,
+            403: api.serializers.ErrorDetail,
+            404: api.serializers.ErrorDetail,
         },
     )
     @action(
         detail=True,
         methods=["get", "patch"],
         url_path="references",
-        serializer_class=SuggestionReferenceUpdateSerializer,
+        serializer_class=serializers.SuggestionReferenceUpdate,
     )
     def references(self, request: Request, pk: int) -> Response:
         if request.method == "GET":
@@ -633,7 +589,7 @@ class SuggestionViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericView
             instance.ensure_fresh_cache()
             data = instance.cached.payload["url_references"]
             return Response(
-                SuggestionStatusUrlReferencesSerializer().to_representation(data)
+                serializers.SuggestionStatusUrlReferences().to_representation(data)
             )
         elif request.method == "PATCH":
             serializer = self.get_serializer(data=request.data)
@@ -660,32 +616,32 @@ class SuggestionViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericView
         operation_id="getSuggestionMaintainers",
         description="Get the maintainers of a suggestion, keyed by GitHub ID, with their status (active, ignored, added) and orphan status (whether they no longer belong to active packages).",
         responses={
-            200: SuggestionStatusMaintainersSerializer(),
-            404: ErrorDetailSerializer,
+            200: serializers.SuggestionStatusMaintainers(),
+            404: api.serializers.ErrorDetail,
         },
     )
     @extend_schema(
         methods=["patch"],
         operation_id="updateSuggestionMaintainer",
         description="Ignore or restore a maintainer. Send `ignored: true` to ignore, `ignored: false` to restore.",
-        request=SuggestionMaintainerUpdateSerializer,
+        request=serializers.SuggestionMaintainerUpdate,
         responses={
             204: None,
-            400: ErrorDetailSerializer,
-            403: ErrorDetailSerializer,
-            404: ErrorDetailSerializer,
+            400: api.serializers.ErrorDetail,
+            403: api.serializers.ErrorDetail,
+            404: api.serializers.ErrorDetail,
         },
     )
     @extend_schema(
         methods=["post"],
         operation_id="addSuggestionMaintainer",
         description="Manually add a maintainer that is not part of the original maintainers.",
-        request=SuggestionMaintainerAddSerializer,
+        request=serializers.SuggestionMaintainerAdd,
         responses={
-            201: MaintainerSerializer,
-            400: ErrorDetailSerializer,
-            403: ErrorDetailSerializer,
-            404: ErrorDetailSerializer,
+            201: serializers.Maintainer,
+            400: api.serializers.ErrorDetail,
+            403: api.serializers.ErrorDetail,
+            404: api.serializers.ErrorDetail,
         },
     )
     @extend_schema(
@@ -711,16 +667,16 @@ class SuggestionViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericView
         ],
         responses={
             204: None,
-            400: ErrorDetailSerializer,
-            403: ErrorDetailSerializer,
-            404: ErrorDetailSerializer,
+            400: api.serializers.ErrorDetail,
+            403: api.serializers.ErrorDetail,
+            404: api.serializers.ErrorDetail,
         },
     )
     @action(
         detail=True,
         methods=["get", "patch", "post", "delete"],
         url_path="maintainers",
-        serializer_class=SuggestionMaintainerUpdateSerializer,
+        serializer_class=serializers.SuggestionMaintainerUpdate,
     )
     def maintainers(self, request: Request, pk: int) -> Response:
         if request.method == "GET":
@@ -728,7 +684,7 @@ class SuggestionViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericView
             instance.ensure_fresh_cache()
             data = instance.cached.payload["maintainers"]
             return Response(
-                SuggestionStatusMaintainersSerializer().to_representation(data)
+                serializers.SuggestionStatusMaintainers().to_representation(data)
             )
         elif request.method == "PATCH":
             serializer = self.get_serializer(data=request.data)
@@ -744,7 +700,7 @@ class SuggestionViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericView
                 raise DRFValidationError(e.message_dict)
             return Response(status=204)
         elif request.method == "POST":
-            serializer = SuggestionMaintainerAddSerializer(data=request.data)
+            serializer = serializers.SuggestionMaintainerAdd(data=request.data)
             serializer.is_valid(raise_exception=True)
             instance = self.get_object()
             instance.ensure_fresh_cache()
@@ -754,9 +710,11 @@ class SuggestionViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericView
                 )
             except ValidationError as e:
                 raise DRFValidationError(e.message_dict)
-            return Response(MaintainerSerializer(maintainer).data, status=201)
+            return Response(serializers.Maintainer(maintainer).data, status=201)
         elif request.method == "DELETE":
-            serializer = SuggestionMaintainerDeleteSerializer(data=request.query_params)
+            serializer = serializers.SuggestionMaintainerDelete(
+                data=request.query_params
+            )
             serializer.is_valid(raise_exception=True)
             instance = self.get_object()
             instance.ensure_fresh_cache()
@@ -773,8 +731,8 @@ class SuggestionViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericView
         operation_id="getSuggestionPackages",
         description="Get the packages of a suggestion, keyed by attribute, with their status (active, ignored) and whether they were added by hand.",
         responses={
-            200: SuggestionStatusPackagesSerializer(),
-            404: ErrorDetailSerializer,
+            200: serializers.SuggestionStatusPackages(),
+            404: api.serializers.ErrorDetail,
         },
     )
     @extend_schema(
@@ -784,12 +742,12 @@ class SuggestionViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericView
             "Ignore or restore attributes. Send `ignored: true` to ignore, `ignored: false` to restore. "
             "Fails if any of the packages is not in the suggestion or already in the requested state."
         ),
-        request=SuggestionPackageUpdateSerializer,
+        request=serializers.SuggestionPackageUpdate,
         responses={
             204: None,
-            400: ErrorDetailSerializer,
-            403: ErrorDetailSerializer,
-            404: ErrorDetailSerializer,
+            400: api.serializers.ErrorDetail,
+            403: api.serializers.ErrorDetail,
+            404: api.serializers.ErrorDetail,
         },
     )
     @extend_schema(
@@ -799,12 +757,12 @@ class SuggestionViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericView
             "Manually add packages that the matcher did not find. "
             "Fails if any of the packages is unknown, already part of the suggestion, or already added."
         ),
-        request=SuggestionPackageAddSerializer,
+        request=serializers.SuggestionPackageAdd,
         responses={
             204: None,
-            400: ErrorDetailSerializer,
-            403: ErrorDetailSerializer,
-            404: ErrorDetailSerializer,
+            400: api.serializers.ErrorDetail,
+            403: api.serializers.ErrorDetail,
+            404: api.serializers.ErrorDetail,
         },
     )
     @extend_schema(
@@ -827,16 +785,16 @@ class SuggestionViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericView
         ],
         responses={
             204: None,
-            400: ErrorDetailSerializer,
-            403: ErrorDetailSerializer,
-            404: ErrorDetailSerializer,
+            400: api.serializers.ErrorDetail,
+            403: api.serializers.ErrorDetail,
+            404: api.serializers.ErrorDetail,
         },
     )
     @action(
         detail=True,
         methods=["get", "patch", "post", "delete"],
         url_path="packages",
-        serializer_class=SuggestionPackageUpdateSerializer,
+        serializer_class=serializers.SuggestionPackageUpdate,
     )
     def packages(self, request: Request, pk: int) -> Response:
         if request.method == "GET":
@@ -844,7 +802,7 @@ class SuggestionViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericView
             instance.ensure_fresh_cache()
             data = instance.cached.payload["packages"]
             return Response(
-                SuggestionStatusPackagesSerializer().to_representation(data)
+                serializers.SuggestionStatusPackages().to_representation(data)
             )
         elif request.method == "PATCH":
             serializer = self.get_serializer(data=request.data)
@@ -864,7 +822,7 @@ class SuggestionViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericView
                 raise DRFValidationError(e.message_dict)
             return Response(status=204)
         elif request.method == "POST":
-            serializer = SuggestionPackageAddSerializer(data=request.data)
+            serializer = serializers.SuggestionPackageAdd(data=request.data)
             serializer.is_valid(raise_exception=True)
             instance = self.get_object()
             instance.ensure_fresh_cache()
@@ -874,7 +832,7 @@ class SuggestionViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericView
                 raise DRFValidationError(e.message_dict)
             return Response(status=204)
         elif request.method == "DELETE":
-            serializer = SuggestionPackageDeleteSerializer(data=request.query_params)
+            serializer = serializers.SuggestionPackageDelete(data=request.query_params)
             serializer.is_valid(raise_exception=True)
             instance = self.get_object()
             instance.ensure_fresh_cache()
@@ -901,8 +859,8 @@ class SuggestionViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericView
         ),
         parameters=BULK_FILTER_PARAMETERS,
         responses={
-            200: SuggestionSharedStateSerializer,
-            400: ErrorDetailSerializer,
+            200: serializers.SuggestionSharedState,
+            400: api.serializers.ErrorDetail,
         },
     )
     @action(
@@ -913,7 +871,7 @@ class SuggestionViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericView
     )
     def bulk_shared_state(self, request: Request) -> Response:
         queryset = self.get_bulk_queryset()
-        return Response(SuggestionSharedStateSerializer(queryset.shared_state()).data)
+        return Response(serializers.SuggestionSharedState(queryset.shared_state()).data)
 
     @extend_schema(
         operation_id="bulkChangeSuggestionStatus",
@@ -923,11 +881,11 @@ class SuggestionViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericView
             "target status or cannot reach it."
         ),
         parameters=BULK_FILTER_PARAMETERS,
-        request=SuggestionStatusSerializer,
+        request=serializers.SuggestionStatus,
         responses={
-            200: BulkResultSerializer,
-            400: BulkErrorSerializer,
-            403: ErrorDetailSerializer,
+            200: serializers.BulkResult,
+            400: serializers.BulkError,
+            403: api.serializers.ErrorDetail,
         },
     )
     @action(
@@ -935,7 +893,7 @@ class SuggestionViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericView
         methods=["post"],
         url_path="status",
         url_name="bulk-status",
-        serializer_class=SuggestionStatusSerializer,
+        serializer_class=serializers.SuggestionStatus,
     )
     def bulk_status(self, request: Request) -> Response:
         serializer = self.get_serializer(data=request.data)
@@ -951,11 +909,11 @@ class SuggestionViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericView
             "accepted."
         ),
         parameters=BULK_FILTER_PARAMETERS,
-        request=SuggestionBundleSerializer,
+        request=serializers.SuggestionBundle,
         responses={
-            200: BulkResultSerializer,
-            400: BulkErrorSerializer,
-            403: ErrorDetailSerializer,
+            200: serializers.BulkResult,
+            400: serializers.BulkError,
+            403: api.serializers.ErrorDetail,
         },
     )
     @action(
@@ -963,7 +921,7 @@ class SuggestionViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericView
         methods=["patch"],
         url_path="bundle",
         url_name="bulk-bundle",
-        serializer_class=SuggestionBundleSerializer,
+        serializer_class=serializers.SuggestionBundle,
     )
     def bulk_bundle(self, request: Request) -> Response:
         serializer = self.get_serializer(data=request.data)
@@ -981,11 +939,11 @@ class SuggestionViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericView
             "suggestions do not all hold the same comment to begin with."
         ),
         parameters=BULK_FILTER_PARAMETERS,
-        request=SuggestionCommentSerializer,
+        request=serializers.SuggestionComment,
         responses={
-            200: BulkResultSerializer,
-            400: BulkErrorSerializer,
-            403: ErrorDetailSerializer,
+            200: serializers.BulkResult,
+            400: serializers.BulkError,
+            403: api.serializers.ErrorDetail,
         },
     )
     @action(
@@ -993,7 +951,7 @@ class SuggestionViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericView
         methods=["patch"],
         url_path="comment",
         url_name="bulk-comment",
-        serializer_class=SuggestionCommentSerializer,
+        serializer_class=serializers.SuggestionComment,
     )
     def bulk_comment(self, request: Request) -> Response:
         serializer = self.get_serializer(data=request.data)
@@ -1009,11 +967,11 @@ class SuggestionViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericView
             "these packages, or already has one in the requested state."
         ),
         parameters=BULK_FILTER_PARAMETERS,
-        request=SuggestionPackageUpdateSerializer,
+        request=serializers.SuggestionPackageUpdate,
         responses={
-            200: BulkResultSerializer,
-            400: BulkErrorSerializer,
-            403: ErrorDetailSerializer,
+            200: serializers.BulkResult,
+            400: serializers.BulkError,
+            403: api.serializers.ErrorDetail,
         },
     )
     @action(
@@ -1021,7 +979,7 @@ class SuggestionViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericView
         methods=["patch"],
         url_path="packages",
         url_name="bulk-packages",
-        serializer_class=SuggestionPackageUpdateSerializer,
+        serializer_class=serializers.SuggestionPackageUpdate,
     )
     def bulk_packages(self, request: Request) -> Response:
         serializer = self.get_serializer(data=request.data)
@@ -1046,11 +1004,11 @@ class SuggestionViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericView
             "maintainer, or already has them in the requested state."
         ),
         parameters=BULK_FILTER_PARAMETERS,
-        request=SuggestionMaintainerUpdateSerializer,
+        request=serializers.SuggestionMaintainerUpdate,
         responses={
-            200: BulkResultSerializer,
-            400: BulkErrorSerializer,
-            403: ErrorDetailSerializer,
+            200: serializers.BulkResult,
+            400: serializers.BulkError,
+            403: api.serializers.ErrorDetail,
         },
     )
     @action(
@@ -1058,7 +1016,7 @@ class SuggestionViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericView
         methods=["patch"],
         url_path="maintainers",
         url_name="bulk-maintainers",
-        serializer_class=SuggestionMaintainerUpdateSerializer,
+        serializer_class=serializers.SuggestionMaintainerUpdate,
     )
     def bulk_maintainers(self, request: Request) -> Response:
         serializer = self.get_serializer(data=request.data)
@@ -1080,11 +1038,11 @@ class SuggestionViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericView
             "that reference, or already has it in the requested state."
         ),
         parameters=BULK_FILTER_PARAMETERS,
-        request=SuggestionReferenceUpdateSerializer,
+        request=serializers.SuggestionReferenceUpdate,
         responses={
-            200: BulkResultSerializer,
-            400: BulkErrorSerializer,
-            403: ErrorDetailSerializer,
+            200: serializers.BulkResult,
+            400: serializers.BulkError,
+            403: api.serializers.ErrorDetail,
         },
     )
     @action(
@@ -1092,7 +1050,7 @@ class SuggestionViewSet(ListModelMixin, RetrieveModelMixin, viewsets.GenericView
         methods=["patch"],
         url_path="references",
         url_name="bulk-references",
-        serializer_class=SuggestionReferenceUpdateSerializer,
+        serializer_class=serializers.SuggestionReferenceUpdate,
     )
     def bulk_references(self, request: Request) -> Response:
         serializer = self.get_serializer(data=request.data)

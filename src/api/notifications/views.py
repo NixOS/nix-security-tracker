@@ -1,9 +1,8 @@
-from enum import StrEnum
 from typing import Any, cast
 
 from django.db.models import QuerySet
-from drf_spectacular.utils import extend_schema, extend_schema_field
-from rest_framework import serializers, viewsets
+from drf_spectacular.utils import extend_schema
+from rest_framework import viewsets
 from rest_framework.decorators import action
 from rest_framework.mixins import DestroyModelMixin, ListModelMixin, RetrieveModelMixin
 from rest_framework.pagination import PageNumberPagination
@@ -11,163 +10,16 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
 
+import api.serializers
+from api.notifications import serializers
 from api.params import (
     ACTIVITY_LOG_PARAMETER,
     EXPAND_PARAMETER,
     activity_log_requested,
     parse_expand_fields,
 )
-from api.serializers import ErrorDetailSerializer
-from api.suggestions.serializers import (
-    SuggestionPackageSerializer,
-    SuggestionSerializer,
-    build_activity_log_map,
-)
-from shared.cache_suggestions import CachedSuggestion
-from webview.models import Notification, SuggestionNotification, TextNotification
-
-
-class NotificationType(StrEnum):
-    TEXT = "text"
-    SUGGESTION = "suggestion"
-
-
-class NotificationSerializer(serializers.ModelSerializer):
-    is_obsolete = serializers.SerializerMethodField()
-    message = serializers.SerializerMethodField()
-    matching_maintained_packages = serializers.SerializerMethodField()
-    matching_subscribed_packages = serializers.SerializerMethodField()
-    suggestion_id = serializers.SerializerMethodField()
-    suggestion = serializers.SerializerMethodField()
-    title = serializers.SerializerMethodField()
-    type = serializers.SerializerMethodField()
-
-    class Meta:
-        model = Notification
-        fields = [
-            "created_at",
-            "id",
-            "is_obsolete",
-            "is_read",
-            "message",
-            "matching_maintained_packages",
-            "matching_subscribed_packages",
-            "suggestion_id",
-            "suggestion",
-            "title",
-            "type",
-        ]
-
-    def _cached_suggestion(self, notif: SuggestionNotification) -> CachedSuggestion:
-        cached = getattr(notif, "_cached_suggestion", None)
-        if cached is None:
-            notif.suggestion.ensure_fresh_cache()
-            cached = CachedSuggestion.model_validate(notif.suggestion.cached.payload)
-            notif._cached_suggestion = cached  # type: ignore[attr-defined]
-        return cached
-
-    def get_is_obsolete(self, notif: Notification) -> bool:
-        if isinstance(notif, TextNotification):
-            return False
-        return not (
-            self.get_matching_maintained_packages(notif)
-            or self.get_matching_subscribed_packages(notif)
-        )
-
-    def get_message(self, notif: Notification) -> str | None:
-        if isinstance(notif, TextNotification):
-            return notif.message
-        return None
-
-    @extend_schema_field(serializers.DictField(child=SuggestionPackageSerializer()))
-    def get_matching_maintained_packages(
-        self, notif: Notification
-    ) -> dict[str, Any] | None:
-        username = self.context["request"].user.username
-        if isinstance(notif, SuggestionNotification):
-            cached = self._cached_suggestion(notif)
-            return {
-                pname: SuggestionPackageSerializer(entry.package).data
-                for pname, entry in cached.packages.items()
-                if entry.status == CachedSuggestion.PackageStatus.ACTIVE
-                and any(
-                    cached.maintainers[github_id].maintainer.github == username
-                    for github_id in entry.package.maintainer_ids
-                )
-            }
-        return None
-
-    @extend_schema_field(serializers.DictField(child=SuggestionPackageSerializer()))
-    def get_matching_subscribed_packages(
-        self, notif: Notification
-    ) -> dict[str, Any] | None:
-        if isinstance(notif, SuggestionNotification):
-            cached = self._cached_suggestion(notif)
-            subscribed_attrs = set(
-                self.context["request"].user.profile.package_subscriptions
-            )
-            return {
-                attr: SuggestionPackageSerializer(entry.package).data
-                for attr, entry in cached.packages.items()
-                if entry.status == CachedSuggestion.PackageStatus.ACTIVE
-                and attr in subscribed_attrs
-            }
-        return None
-
-    def get_suggestion_id(self, notif: Notification) -> int | None:
-        if isinstance(notif, SuggestionNotification):
-            return notif.suggestion_id
-        return None
-
-    @extend_schema_field(
-        {
-            "nullable": True,
-            "allOf": [{"$ref": "#/components/schemas/Suggestion"}],
-        }
-    )
-    def get_suggestion(self, notif: Notification) -> dict[str, Any] | None:
-        """Embedded suggestions when notification is about a suggestion and `expand=suggestion` is passed"""
-        if not self.context.get("expand_suggestion"):
-            return None
-        if isinstance(notif, SuggestionNotification):
-            notif.suggestion.ensure_fresh_cache()
-            return cast(
-                dict[str, Any],
-                SuggestionSerializer(notif.suggestion, context=self.context).data,
-            )
-        return None
-
-    def get_title(self, notif: Notification) -> str:
-        return notif.title
-
-    def get_type(self, notif: Notification) -> NotificationType:
-        if isinstance(notif, TextNotification):
-            return NotificationType.TEXT
-        return NotificationType.SUGGESTION
-
-
-class NotificationUpdateSerializer(serializers.Serializer):
-    """Request body for marking a notification read/unread."""
-
-    is_read = serializers.BooleanField(
-        help_text="New read status for the notification.",
-    )
-
-
-class NotificationUnreadCountSerializer(serializers.Serializer):
-    """Response body carrying the authenticated user's unread notification count."""
-
-    unread_count = serializers.IntegerField(
-        help_text="Number of unread notifications for the authenticated user.",
-    )
-
-
-class NotificationDeletedCountSerializer(serializers.Serializer):
-    """Response body carrying the number of notifications deleted by a bulk action."""
-
-    deleted_count = serializers.IntegerField(
-        help_text="Number of read notifications that were deleted.",
-    )
+from api.suggestions.serializers import build_activity_log_map
+from webview.models import Notification, SuggestionNotification
 
 
 class NotificationPagination(PageNumberPagination):
@@ -199,7 +51,7 @@ class NotificationViewSet(
     viewsets.GenericViewSet,
 ):
     permission_classes = [IsAuthenticated]
-    serializer_class = NotificationSerializer
+    serializer_class = serializers.Notification
     pagination_class = NotificationPagination
 
     def get_queryset(  # pyright: ignore[reportIncompatibleMethodOverride]
@@ -251,7 +103,7 @@ class NotificationViewSet(
             "notifications instead of just its id."
         ),
         parameters=[EXPAND_PARAMETER, ACTIVITY_LOG_PARAMETER],
-        responses={200: NotificationSerializer},
+        responses={200: serializers.Notification},
     )
     def list(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         queryset = self.filter_queryset(self.get_queryset())
@@ -275,7 +127,7 @@ class NotificationViewSet(
             "notifications instead of just its id."
         ),
         parameters=[EXPAND_PARAMETER, ACTIVITY_LOG_PARAMETER],
-        responses={200: NotificationSerializer, 404: ErrorDetailSerializer},
+        responses={200: serializers.Notification, 404: api.serializers.ErrorDetail},
     )
     def retrieve(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         instance = self.get_object()
@@ -288,25 +140,25 @@ class NotificationViewSet(
     @extend_schema(
         operation_id="updateNotification",
         description="Mark a single notification as read or unread.",
-        request=NotificationUpdateSerializer,
+        request=serializers.NotificationUpdate,
         responses={
-            200: NotificationSerializer,
-            400: ErrorDetailSerializer,
-            404: ErrorDetailSerializer,
+            200: serializers.Notification,
+            400: api.serializers.ErrorDetail,
+            404: api.serializers.ErrorDetail,
         },
     )
     def partial_update(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         instance = self.get_object()
-        update_serializer = NotificationUpdateSerializer(data=request.data)
+        update_serializer = serializers.NotificationUpdate(data=request.data)
         update_serializer.is_valid(raise_exception=True)
         instance.mark_read(update_serializer.validated_data["is_read"])
         context = self.get_serializer_context()
-        return Response(NotificationSerializer(instance, context=context).data)
+        return Response(serializers.Notification(instance, context=context).data)
 
     @extend_schema(
         operation_id="deleteNotification",
         description="Delete a single notification.",
-        responses={204: None, 404: ErrorDetailSerializer},
+        responses={204: None, 404: api.serializers.ErrorDetail},
     )
     def destroy(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         return super().destroy(request, *args, **kwargs)
@@ -315,13 +167,13 @@ class NotificationViewSet(
         operation_id="markAllNotificationsRead",
         description="Mark all of the authenticated user's notifications as read.",
         request=None,
-        responses={200: NotificationUnreadCountSerializer},
+        responses={200: serializers.NotificationUnreadCount},
     )
     @action(
         detail=False,
         methods=["post"],
         url_path="mark-all-read",
-        serializer_class=NotificationUnreadCountSerializer,
+        serializer_class=serializers.NotificationUnreadCount,
     )
     def mark_all_read(self, request: Request) -> Response:
         request.user.profile.mark_all_read_for_user()
@@ -330,13 +182,13 @@ class NotificationViewSet(
     @extend_schema(
         operation_id="clearReadNotifications",
         description="Delete all of the authenticated user's read notifications.",
-        responses={200: NotificationDeletedCountSerializer},
+        responses={200: serializers.NotificationDeletedCount},
     )
     @action(
         detail=False,
         methods=["delete"],
         url_path="clear-read",
-        serializer_class=NotificationDeletedCountSerializer,
+        serializer_class=serializers.NotificationDeletedCount,
     )
     def clear_read(self, request: Request) -> Response:
         deleted_count = request.user.profile.clear_read_for_user()
@@ -350,13 +202,13 @@ class NotificationViewSet(
             "notification center itself (e.g. a header bell), so it doesn't require "
             "fetching a full notification page."
         ),
-        responses={200: NotificationUnreadCountSerializer},
+        responses={200: serializers.NotificationUnreadCount},
     )
     @action(
         detail=False,
         methods=["get"],
         url_path="unread-count",
-        serializer_class=NotificationUnreadCountSerializer,
+        serializer_class=serializers.NotificationUnreadCount,
     )
     def unread_count(self, request: Request) -> Response:
         return Response(
