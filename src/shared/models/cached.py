@@ -20,7 +20,7 @@ class CachedSuggestions(TimeStampMixin):
 
     @classproperty
     def CURRENT_SCHEMA_VERSION(cls) -> int:  # noqa: N802
-        return 10
+        return 11
 
     proposal = models.OneToOneField(
         CVEDerivationClusterProposal,

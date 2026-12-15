@@ -1,6 +1,3 @@
-import functools
-import re
-
 from cpe import CPE
 from django.contrib.postgres.indexes import BTreeIndex, GinIndex
 from django.contrib.postgres.search import SearchVectorField
@@ -10,7 +7,6 @@ from django.db import models
 from django.db.models import Index, Q
 from django.utils.translation import gettext_lazy as _
 from pgtrigger import UpdateSearchVector
-from univers.versions import DebianVersion, InvalidVersion
 
 
 class Organization(models.Model):
@@ -186,43 +182,12 @@ class Platform(models.Model):
     name = models.CharField(max_length=1024)
 
 
-def parse_version(version: str) -> DebianVersion | None:
-    """
-    Parse a version string into a Debian version for constraint checks.
-    Common decorations are normalized away first, and pre-release markers are rewritten to sort before the release.
-    Returns None for versions that do not parse.
-    """
-    cleaned = re.sub(r"^v", "", version)
-    cleaned = re.sub(r"-?unstable-.*$", "", cleaned)
-    cleaned = cleaned.replace("_", ".")
-    cleaned = re.sub(r"[-._]?(pre|rc|alpha|beta|dev)(?=[0-9.]|$)", r"~\1", cleaned)
-    try:
-        # The attrs-generated constructor is invisible to pyright.
-        return DebianVersion(cleaned)  # pyright: ignore [reportCallIssue]
-    except InvalidVersion:
-        return None
-
-
 # TODO Maybe change this to VersionConstraint one day?
 class Version(models.Model):
-    @functools.total_ordering
     class Status(models.TextChoices):
         AFFECTED = "affected", _("affected")
         UNAFFECTED = "unaffected", _("unaffected")
         UNKNOWN = "unknown", _("unknown")
-
-        @property
-        def _rank(self) -> int:
-            return {
-                self.UNAFFECTED: 0,
-                self.UNKNOWN: 1,
-                self.AFFECTED: 2,
-            }[self]
-
-        def __lt__(self, other: object) -> bool:
-            if not isinstance(other, Version.Status):
-                return NotImplemented
-            return self._rank < other._rank
 
     status = models.CharField(
         max_length=126, choices=Status.choices, default=Status.UNKNOWN
@@ -248,32 +213,6 @@ class Version(models.Model):
             return f"=={self.version}"
         else:
             return None
-
-    def affects(self, version: str | None) -> "Version.Status":
-        """
-        Determines whether a given version string is affected by this version constraint.
-        Versions that cannot be parsed resolve to an unknown status.
-        """
-        if not version:
-            return Version.Status.UNKNOWN
-        bound = self.less_equal or self.less_than or self.version
-        if not bound:
-            return Version.Status.UNKNOWN
-        if bound == "*":
-            return Version.Status(self.status)
-        parsed_version = parse_version(version)
-        parsed_bound = parse_version(bound)
-        if parsed_version is None or parsed_bound is None:
-            return Version.Status.UNKNOWN
-        if self.less_equal:
-            if parsed_version <= parsed_bound:
-                return Version.Status(self.status)
-        elif self.less_than:
-            if parsed_version < parsed_bound:
-                return Version.Status(self.status)
-        elif parsed_version == parsed_bound:
-            return Version.Status(self.status)
-        return Version.Status.UNKNOWN
 
 
 def validate_cpe(value: str) -> None:
