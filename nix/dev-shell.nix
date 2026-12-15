@@ -1,17 +1,15 @@
-# Run tests and the development server on the host, without the VM.
+# A fast edit-and-test loop on the host: the Django tests and the web server, without
+# the VM's services, workers and nginx. Use the VM for those, and for anything the
+# integration test covers. Settings come from `django-env.nix`.
 # State (database, static files, ...) goes to `.dev/` in the checkout.
 {
   lib,
   mkShellNoCC,
   writeShellApplication,
-  linkFarm,
-  makeFontsConf,
-  dejavu_fonts,
   shell,
   package,
   postgresql,
-  settings,
-  secrets,
+  django-env,
   root,
 }:
 let
@@ -72,13 +70,9 @@ mkShellNoCC {
     postgresql
   ];
 
-  DATABASE_URL = "postgres:///${database}?host=${socket}";
-  DJANGO_SETTINGS_MODULE = "project.settings";
-  # Tests start their own PostgreSQL; use the same version as production.
-  PYTEST_ADDOPTS = "--postgresql-exec=${postgresql}/bin/pg_ctl";
-  DJANGO_SETTINGS = builtins.toJSON (
-    settings
-    // rec {
+  env = django-env {
+    database-url = "postgres:///${database}?host=${socket}";
+    overrides = rec {
       BASE_URL = "http://localhost:8000";
       CSRF_TRUSTED_ORIGINS = [ BASE_URL ];
       STATIC_ROOT = "${state}/static/";
@@ -87,12 +81,8 @@ mkShellNoCC {
       CVE_CACHE_DIR = "${state}/cve-cache";
       METRICS_TEXTFILE_DIR = "${state}/metrics";
       EVALUATION_LOGS_DIRECTORY = "${state}/evaluation-logs";
-    }
-  );
-  CREDENTIALS_DIRECTORY = linkFarm "nix-security-tracker-dev-credentials" secrets;
-  inherit (package.passthru) PLAYWRIGHT_BROWSERS_PATH;
-  # Chromium crashes without fonts
-  FONTCONFIG_FILE = makeFontsConf { fontDirectories = [ dejavu_fonts ]; };
+    };
+  };
 
   shellHook = ''
     mkdir -p ${

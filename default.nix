@@ -174,11 +174,19 @@ rec {
   };
 
   dev = pkgs.callPackage ./nix/dev-shell.nix {
-    inherit shell package;
-    inherit (tests.vm.nodes.server.services.nix-security-tracker) settings secrets;
+    inherit shell package django-env;
     postgresql = tests.vm.nodes.server.services.postgresql.package;
     root = toString ./.;
   };
+
+  django-env =
+    let
+      server = tests.vm.nodes.server;
+    in
+    pkgs.callPackage ./nix/django-env.nix {
+      inherit (server.services.nix-security-tracker) package settings secrets;
+      postgresql = server.services.postgresql.package;
+    };
 
   tests =
     let
@@ -194,8 +202,8 @@ rec {
       inherit vm;
     }
     // pkgs.callPackage ./nix/tests/pytest.nix {
-      inherit (cfg) package settings secrets;
+      inherit (cfg) package;
+      inherit django-env;
       database-url = cfg.env.DATABASE_URL;
-      postgresql = server.services.postgresql.package;
     };
 }
