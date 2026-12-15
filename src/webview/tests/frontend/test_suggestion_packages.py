@@ -10,6 +10,7 @@ from shared.models.nix_evaluation import NixDerivation, NixMaintainer
 from shared.package_clustering import cluster_packages
 
 from .routes import SUGGESTION_DETAIL, SUGGESTION_LIST
+from .waits import saved
 
 PACKAGE_ATTRIBUTE = "package1"
 
@@ -387,7 +388,8 @@ def test_package_group_ignore_and_restore_all(
         has=fold_toggle(as_committer, GROUP_PACKAGE)
     )
 
-    group.get_by_role("button", name="Ignore", exact=True).click()
+    with saved(as_committer):
+        group.get_by_role("button", name="Ignore", exact=True).click()
 
     expect(
         packages.get_by_role("button", name="Ignored (2)", exact=True)
@@ -401,7 +403,8 @@ def test_package_group_ignore_and_restore_all(
 
     packages.get_by_role("button", name="Ignored (").click()
     expect(group.get_by_text("(2)", exact=True)).to_be_visible()
-    group.get_by_role("button", name="Restore", exact=True).first.click()
+    with saved(as_committer):
+        group.get_by_role("button", name="Restore", exact=True).first.click()
 
     expect(
         packages.get_by_role("button", name="Ignored (0)", exact=True)
@@ -430,9 +433,10 @@ def test_package_group_partially_ignored(
     )
 
     fold_toggle(as_committer, GROUP_PACKAGE).click()
-    group.get_by_role("listitem").filter(has_text="pkgsStatic.foo").get_by_role(
-        "button", name="Ignore", exact=True
-    ).click()
+    with saved(as_committer):
+        group.get_by_role("listitem").filter(has_text="pkgsStatic.foo").get_by_role(
+            "button", name="Ignore", exact=True
+        ).click()
 
     expect(
         packages.get_by_role("button", name="Ignored (1)", exact=True)
@@ -441,7 +445,8 @@ def test_package_group_partially_ignored(
     # Ignored attributes are hidden in the unfolded group, like ignored slots.
     expect(group.get_by_text("pkgsStatic.foo", exact=True)).to_be_hidden()
 
-    group.get_by_role("button", name="Ignore", exact=True).first.click()
+    with saved(as_committer):
+        group.get_by_role("button", name="Ignore", exact=True).first.click()
 
     expect(
         packages.get_by_role("button", name="Ignored (2)", exact=True)
@@ -651,3 +656,77 @@ def test_unavailable_added_package_can_be_deleted(
 
     packages.get_by_role("button", name="Delete").click()
     expect(packages.get_by_text(extra_package.attribute, exact=True)).to_be_hidden()
+
+
+TOO_MANY_MATCHES_NOTICE = "This CVE has too many automatic matches"
+
+
+@pytest.mark.django_db
+def test_too_many_matches_notice_shown_to_anonymous(
+    live_server: LiveServer,
+    page: Page,
+    make_cached_suggestion: Callable[..., CVEDerivationClusterProposal],
+) -> None:
+    """A suggestion with too many matches shows a notice in place of its packages."""
+    suggestion = make_cached_suggestion(
+        drvs={}, too_many_matches_count=1234, too_many_matches_limit=100
+    )
+    page.goto(live_server.url + SUGGESTION_DETAIL + f"/{suggestion.pk}")
+    packages = page.get_by_test_id(f"suggestion-{suggestion.pk}-packages")
+    expect(packages.get_by_text(TOO_MANY_MATCHES_NOTICE)).to_be_visible()
+
+
+@pytest.mark.django_db
+def test_too_many_matches_notice_absent_otherwise(
+    live_server: LiveServer,
+    page: Page,
+    suggestion_with_package: Callable[..., CVEDerivationClusterProposal],
+) -> None:
+    suggestion = suggestion_with_package()
+    page.goto(live_server.url + SUGGESTION_DETAIL + f"/{suggestion.pk}")
+    packages = page.get_by_test_id(f"suggestion-{suggestion.pk}-packages")
+    expect(packages.get_by_text(PACKAGE_ATTRIBUTE, exact=True)).to_be_visible()
+    expect(packages.get_by_text(TOO_MANY_MATCHES_NOTICE)).to_be_hidden()
+
+
+@pytest.mark.django_db
+def test_too_many_matches_add_package_then_accept(
+    live_server: LiveServer,
+    as_committer: Page,
+    make_cached_suggestion: Callable[..., CVEDerivationClusterProposal],
+    extra_package: NixDerivation,
+) -> None:
+    """A triager adds the affected package by hand, then accepts the suggestion."""
+    suggestion = make_cached_suggestion(
+        drvs={}, too_many_matches_count=1234, too_many_matches_limit=100
+    )
+    as_committer.goto(live_server.url + SUGGESTION_DETAIL + f"/{suggestion.pk}")
+    packages = as_committer.get_by_test_id(f"suggestion-{suggestion.pk}-packages")
+    expect(packages.get_by_text(TOO_MANY_MATCHES_NOTICE)).to_be_visible()
+
+    packages.get_by_placeholder("Attribute path").fill(extra_package.attribute)
+    packages.get_by_role("button", name="Add").click()
+    expect(packages.get_by_text(extra_package.attribute, exact=True)).to_be_visible()
+
+    actions = as_committer.get_by_test_id(f"suggestion-{suggestion.pk}-status-actions")
+    actions.get_by_role("button", name="Accept").click()
+    expect(as_committer.get_by_text("Accepted")).to_be_visible()
+    expect(packages.get_by_text(extra_package.attribute, exact=True)).to_be_visible()
+
+
+@pytest.mark.django_db
+def test_too_many_matches_dismiss(
+    live_server: LiveServer,
+    as_committer: Page,
+    make_cached_suggestion: Callable[..., CVEDerivationClusterProposal],
+) -> None:
+    suggestion = make_cached_suggestion(
+        drvs={}, too_many_matches_count=1234, too_many_matches_limit=100
+    )
+    as_committer.goto(live_server.url + SUGGESTION_DETAIL + f"/{suggestion.pk}")
+    actions = as_committer.get_by_test_id(f"suggestion-{suggestion.pk}-status-actions")
+
+    actions.get_by_role("button", name="Dismiss").click()
+    as_committer.get_by_role("menuitem", name="Not in nixpkgs").click()
+
+    expect(as_committer.get_by_text("Dismissed")).to_be_visible()

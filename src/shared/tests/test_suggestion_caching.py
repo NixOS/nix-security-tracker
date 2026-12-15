@@ -1,15 +1,28 @@
-from collections.abc import Callable
+import threading
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import timedelta
+from typing import Any
 
 import pytest
+from django.db import DatabaseError, close_old_connections, connection, transaction
+from django.test.utils import CaptureQueriesContext
 
-from shared.cache_suggestions import cache_suggestion
+from shared import package_clustering
+from shared.cache_suggestions import (
+    cache_suggestion,
+    cache_suggestions,
+    lock_suggestions,
+)
 from shared.models.cached import CachedSuggestions
 from shared.models.cve import Container
 from shared.models.linkage import (
     CVEDerivationClusterProposal,
     DerivationClusterProposalLink,
+    MaintainerOverlay,
+    PackageOverlay,
     ProvenanceFlags,
+    ReferenceUrlOverlay,
 )
 from shared.models.nix_evaluation import (
     NixChannel,
@@ -19,7 +32,7 @@ from shared.models.nix_evaluation import (
     NixpkgsBranch,
 )
 from shared.models.package import Package
-from shared.package_clustering import cluster_packages
+from shared.package_clustering import ClusterResult, cluster_packages
 
 
 # The Pydantic class for the cached value gives us some assurance about the shape of the data, but ultimately we probabyly want property tests here.
@@ -382,3 +395,196 @@ def test_cache_adding_a_maintainer_twice_keeps_one_entry(
         str(maintainer.github_id): "active",
         "555": "added",
     }
+
+
+def lockable_elsewhere(suggestion: CVEDerivationClusterProposal) -> bool:
+    outcome: list[bool] = []
+
+    def attempt() -> None:
+        try:
+            with transaction.atomic():
+                list(
+                    CVEDerivationClusterProposal.objects.select_for_update(
+                        nowait=True
+                    ).filter(pk=suggestion.pk)
+                )
+            outcome.append(True)
+        except DatabaseError:
+            outcome.append(False)
+        finally:
+            close_old_connections()
+
+    thread = threading.Thread(target=attempt)
+    thread.start()
+    thread.join()
+    return outcome[0]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_suggestions_are_locked_while_caching(
+    suggestion: CVEDerivationClusterProposal,
+) -> None:
+    """
+    Nobody else can write a suggestion's cache entry while its replacement is being built.
+    """
+    with lock_suggestions([suggestion]):
+        assert not lockable_elsewhere(suggestion)
+
+    assert lockable_elsewhere(suggestion)
+
+
+@contextmanager
+def locked_elsewhere(suggestion: CVEDerivationClusterProposal) -> Iterator[None]:
+    """
+    Hold the row lock of this suggestion in another transaction.
+    """
+    locked = threading.Event()
+    release = threading.Event()
+
+    def hold() -> None:
+        try:
+            with transaction.atomic():
+                list(
+                    CVEDerivationClusterProposal.objects.select_for_update().filter(
+                        pk=suggestion.pk
+                    )
+                )
+                locked.set()
+                release.wait(timeout=30)
+        finally:
+            locked.set()
+            close_old_connections()
+
+    thread = threading.Thread(target=hold)
+    thread.start()
+    locked.wait()
+    try:
+        yield
+    finally:
+        release.set()
+        thread.join()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_caching_leaves_out_suggestions_locked_elsewhere(
+    make_container: Callable[..., Container],
+    make_suggestion: Callable[..., CVEDerivationClusterProposal],
+) -> None:
+    """
+    Caching many suggestions doesn't wait for the ones somebody else is writing to.
+    """
+    busy = make_suggestion(container=make_container(cve_id="CVE-2025-0001"))
+    free = make_suggestion(container=make_container(cve_id="CVE-2025-0002"))
+
+    with locked_elsewhere(busy):
+        left_out = cache_suggestions([busy, free], skip_locked=True)
+
+    assert left_out == [busy]
+    assert CachedSuggestions.objects.filter(proposal=free).exists()
+    assert not CachedSuggestions.objects.filter(proposal=busy).exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_suggestions_are_not_locked_while_clustering(
+    suggestion: CVEDerivationClusterProposal,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    Clustering keeps its locks for the rest of the transaction, so it must not run while the suggestions are locked.
+    """
+    lockable_while_clustering: list[bool] = []
+
+    def observe(derivations: Any, **kwargs: Any) -> ClusterResult:
+        lockable_while_clustering.append(lockable_elsewhere(suggestion))
+        return cluster_packages(derivations, **kwargs)
+
+    monkeypatch.setattr(package_clustering, "cluster_packages", observe)
+
+    cache_suggestion(suggestion)
+
+    assert lockable_while_clustering == [True]
+
+
+def test_caching_queries_do_not_grow_with_derivations(
+    make_container: Callable[..., Container],
+    make_drv: Callable[..., NixDerivation],
+    make_suggestion: Callable[..., CVEDerivationClusterProposal],
+) -> None:
+    one = make_suggestion(
+        container=make_container(cve_id="CVE-2025-0001"),
+        drvs={make_drv(pname="foo"): ProvenanceFlags.PACKAGE_NAME_MATCH},
+    )
+    two = make_suggestion(
+        container=make_container(cve_id="CVE-2025-0002"),
+        drvs={
+            make_drv(pname="bar"): ProvenanceFlags.PACKAGE_NAME_MATCH,
+            make_drv(pname="baz"): ProvenanceFlags.PACKAGE_NAME_MATCH,
+        },
+    )
+    cluster_packages(NixDerivation.objects.all())
+
+    with CaptureQueriesContext(connection) as one_derivation:
+        cache_suggestion(one)
+    with CaptureQueriesContext(connection) as two_derivations:
+        cache_suggestion(two)
+
+    assert len(two_derivations) == len(one_derivation)
+
+
+def test_caching_queries_do_not_grow_with_suggestions(
+    make_container: Callable[..., Container],
+    make_drv: Callable[..., NixDerivation],
+    make_maintainer: Callable[..., NixMaintainer],
+    make_suggestion: Callable[..., CVEDerivationClusterProposal],
+) -> None:
+    first = make_suggestion(
+        container=make_container(
+            cve_id="CVE-2025-0001",
+            references=[("advisory", "https://example.org/1", ["vendor-advisory"])],
+            cpes=["cpe:2.3:a:foo:foo:1.0:*:*:*:*:*:*:*"],
+        ),
+        drvs={make_drv(pname="foo"): ProvenanceFlags.PACKAGE_NAME_MATCH},
+    )
+    second = make_suggestion(
+        container=make_container(
+            cve_id="CVE-2025-0002",
+            references=[("advisory", "https://example.org/2", ["vendor-advisory"])],
+            cpes=["cpe:2.3:a:bar:bar:1.0:*:*:*:*:*:*:*"],
+        ),
+        drvs={make_drv(pname="bar"): ProvenanceFlags.PACKAGE_NAME_MATCH},
+    )
+    third = make_suggestion(
+        container=make_container(
+            cve_id="CVE-2025-0003",
+            references=[("advisory", "https://example.org/3", ["vendor-advisory"])],
+            cpes=["cpe:2.3:a:baz:baz:1.0:*:*:*:*:*:*:*"],
+        ),
+        drvs={make_drv(pname="baz"): ProvenanceFlags.PACKAGE_NAME_MATCH},
+    )
+    cluster_packages(NixDerivation.objects.all())
+    for i, suggestion in enumerate([first, second, third]):
+        derivation = suggestion.derivations.get()
+        PackageOverlay.objects.create(
+            type=PackageOverlay.Type.IGNORED,
+            package_attribute=derivation.attribute,
+            suggestion=suggestion,
+        )
+        MaintainerOverlay.objects.create(
+            type=MaintainerOverlay.Type.ADDITIONAL,
+            maintainer=make_maintainer(github_id=i, github=f"maintainer-{i}"),
+            suggestion=suggestion,
+        )
+        reference = suggestion.cve.container.get().references.get()
+        ReferenceUrlOverlay.objects.create(
+            type=ReferenceUrlOverlay.Type.IGNORED,
+            reference_url=reference.url,
+            deduplicated_name=reference.name,
+            suggestion=suggestion,
+        )
+
+    with CaptureQueriesContext(connection) as one_suggestion:
+        cache_suggestions([first])
+    with CaptureQueriesContext(connection) as two_suggestions:
+        cache_suggestions([second, third])
+
+    assert len(two_suggestions) == len(one_suggestion)

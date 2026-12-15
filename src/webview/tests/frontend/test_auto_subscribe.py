@@ -3,6 +3,7 @@ from playwright.sync_api import Page, expect
 from pytest_django.live_server_helper import LiveServer
 
 from .routes import USER_SETTINGS_SUBSCRIPTIONS
+from .waits import saved
 
 AUTO_SUBSCRIBE_LABEL = "Auto-subscribe to maintained packages"
 
@@ -19,7 +20,7 @@ def test_auto_subscribe_toggle_persists(
     state = as_staff.get_by_label(AUTO_SUBSCRIBE_LABEL)
     expect(state).to_be_checked()
 
-    with as_staff.expect_response(lambda response: response.ok):
+    with saved(as_staff):
         toggle.click()
     expect(state).not_to_be_checked()
 
@@ -30,7 +31,7 @@ def test_auto_subscribe_toggle_persists(
     expect(state).not_to_be_checked()
 
     # Re-enable and confirm that persists too.
-    with as_staff.expect_response(lambda response: response.ok):
+    with saved(as_staff):
         toggle.click()
     expect(state).to_be_checked()
     as_staff.reload()

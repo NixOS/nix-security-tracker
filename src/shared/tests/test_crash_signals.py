@@ -1,7 +1,6 @@
 import asyncio
 import contextlib
 import pathlib
-import shutil
 import signal
 import subprocess
 import sys
@@ -116,7 +115,6 @@ def test_already_completed_evaluation_is_not_re_run(
     assert completed.state == NixEvaluation.EvaluationState.COMPLETED
 
 
-@pytest.mark.skipif(shutil.which("zstd") is None, reason="needs `zstd`")
 def test_compressed_log_round_trip(tmp_path: pathlib.Path) -> None:
     path = tmp_path / "evaluation.log.zst"
 

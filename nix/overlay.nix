@@ -55,6 +55,9 @@ in
     isFlakes = false;
   };
 
-  nix-security-tracker = final.python3-sectracker.pkgs.callPackage ./package.nix { inherit sources; };
+  nix-security-tracker = final.python3-sectracker.pkgs.callPackage ./package.nix {
+    inherit sources;
+    inherit (final) zstd;
+  };
   nix-security-tracker-frontend = final.callPackage ./frontend.nix { };
 }

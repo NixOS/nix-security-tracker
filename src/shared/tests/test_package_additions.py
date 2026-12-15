@@ -9,7 +9,7 @@ from shared.cache_suggestions import cache_suggestion
 from shared.listeners.automatic_linkage import refresh_suggestion_derivation_links
 from shared.logs.fetchers import fetch_status_events_for_package
 from shared.models import PackageOverlayEvent  # type: ignore
-from shared.models.cve import Version
+from shared.models.cve import Tag, Version
 from shared.models.linkage import (
     CVEDerivationClusterProposal,
     DerivationClusterProposalLink,
@@ -54,7 +54,6 @@ def test_add_package(
         package_attribute=extra_drv.attribute
     )
     assert overlay.type == PackageOverlay.Type.ADDITIONAL
-    assert overlay.package == extra_drv.package_link.package
 
     payload = cached_suggestion.cached.payload
     entry = payload["packages"][extra_drv.attribute]
@@ -432,8 +431,27 @@ def test_added_package_hidden_while_not_in_any_channel(
     assert extra_drv.attribute in cached_suggestion.cached.payload["packages"]
 
 
-@override_settings(MAX_MATCHES=0)
 def test_rejecting_refresh_keeps_added_packages(
+    cached_suggestion: CVEDerivationClusterProposal,
+    extra_drv: NixDerivation,
+) -> None:
+    cached_suggestion.add_packages([extra_drv.attribute])
+    tag, _ = Tag.objects.get_or_create(value="exclusively-hosted-service")
+    for container in cached_suggestion.cve.container.all():
+        container.tags.add(tag)
+
+    refresh_suggestion_derivation_links(cached_suggestion)
+
+    assert cached_suggestion.status == CVEDerivationClusterProposal.Status.REJECTED
+    assert set(
+        cached_suggestion.derivationclusterproposallink_set.values_list(
+            "derivation", "provenance_flags"
+        )
+    ) == {(extra_drv.pk, ProvenanceFlags.MANUAL)}
+
+
+@override_settings(MAX_MATCHES=0)
+def test_refresh_with_too_many_matches_keeps_suggestion_and_added_packages(
     cached_suggestion: CVEDerivationClusterProposal,
     extra_drv: NixDerivation,
 ) -> None:
@@ -441,7 +459,9 @@ def test_rejecting_refresh_keeps_added_packages(
 
     refresh_suggestion_derivation_links(cached_suggestion)
 
-    assert cached_suggestion.status == CVEDerivationClusterProposal.Status.REJECTED
+    cached_suggestion.refresh_from_db()
+    assert cached_suggestion.status == CVEDerivationClusterProposal.Status.PENDING
+    assert cached_suggestion.too_many_matches
     assert set(
         cached_suggestion.derivationclusterproposallink_set.values_list(
             "derivation", "provenance_flags"
@@ -524,7 +544,6 @@ def test_links_without_flags_count_as_matched(
     PackageOverlay.objects.create(
         suggestion=cached_suggestion,
         package_attribute=extra_drv.attribute,
-        package=extra_drv.package_link.package,
         type=PackageOverlay.Type.ADDITIONAL,
     )
     cache_suggestion(cached_suggestion)
@@ -581,3 +600,47 @@ def test_unavailable_added_packages_are_cached(
 
     cached_suggestion.remove_packages([extra_drv.attribute])
     assert cached_suggestion.cached.payload["unavailable_packages"] == []
+
+
+def test_accept_suggestion_with_too_many_matches_after_adding_packages(
+    make_cached_suggestion: Callable[..., CVEDerivationClusterProposal],
+    extra_drv: NixDerivation,
+) -> None:
+    suggestion = make_cached_suggestion(
+        drvs={}, too_many_matches_count=1234, too_many_matches_limit=100
+    )
+    suggestion.add_packages([extra_drv.attribute])
+
+    suggestion.change_status(CVEDerivationClusterProposal.Status.ACCEPTED)
+
+    suggestion.refresh_from_db()
+    assert suggestion.status == CVEDerivationClusterProposal.Status.ACCEPTED
+    assert suggestion.too_many_matches
+    assert extra_drv.attribute in suggestion.cached.payload["packages"]
+
+
+def test_dismiss_suggestion_with_too_many_matches(
+    make_suggestion: Callable[..., CVEDerivationClusterProposal],
+) -> None:
+    suggestion = make_suggestion(
+        drvs={}, too_many_matches_count=1234, too_many_matches_limit=100
+    )
+
+    suggestion.change_status(
+        CVEDerivationClusterProposal.Status.REJECTED,
+        CVEDerivationClusterProposal.RejectionReason.NOT_IN_NIXPKGS,
+    )
+
+    suggestion.refresh_from_db()
+    assert suggestion.status == CVEDerivationClusterProposal.Status.REJECTED
+    assert suggestion.too_many_matches
+
+
+def test_too_many_matches_requires_count_and_limit(
+    make_suggestion: Callable[..., CVEDerivationClusterProposal],
+) -> None:
+    suggestion = make_suggestion(drvs={})
+    suggestion.too_many_matches_count = 1234
+
+    with pytest.raises(ValidationError):
+        suggestion.full_clean()

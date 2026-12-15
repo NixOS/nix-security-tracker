@@ -25,7 +25,6 @@ from shared.models.nix_evaluation import (
     NixEvaluation,
     NixpkgsBranch,
 )
-from shared.models.package import Package
 
 
 @pytest.fixture
@@ -353,7 +352,6 @@ def test_suggestion_with_unlinked_added_package_triggered(
     make_evaluation: Callable[..., NixEvaluation],
     make_drv: Callable[..., NixDerivation],
     make_suggestion: Callable[..., CVEDerivationClusterProposal],
-    make_package: Callable[..., Package],
     mock_cluster_after_evaluation_trigger: Callable[..., list[int]],
 ) -> None:
     """An added package that is in no tracked channel has no links, but may be back in a new evaluation."""
@@ -364,7 +362,6 @@ def test_suggestion_with_unlinked_added_package_triggered(
     PackageOverlay.objects.create(
         suggestion=suggestion,
         package_attribute=added.attribute,
-        package=make_package(added),
         type=PackageOverlay.Type.ADDITIONAL,
     )
 

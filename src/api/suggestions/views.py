@@ -83,6 +83,13 @@ class SuggestionStatusSerializer(serializers.ModelSerializer):
         extra_kwargs = {"status": {"required": True}}
         fields = ["status", "rejection_reason", "comment"]
 
+    def validate_rejection_reason(
+        self, value: CVEDerivationClusterProposal.RejectionReason | None
+    ) -> CVEDerivationClusterProposal.RejectionReason | None:
+        if value == CVEDerivationClusterProposal.RejectionReason.MAX_MATCHES_EXCEEDED:
+            self.fields["rejection_reason"].fail("invalid_choice", input=value)
+        return value
+
     def to_representation(self, instance: CVEDerivationClusterProposal) -> dict:
         result = super().to_representation(instance)
         if instance.status != CVEDerivationClusterProposal.Status.REJECTED:

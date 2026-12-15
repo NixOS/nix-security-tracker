@@ -186,6 +186,7 @@ class Platform(models.Model):
     name = models.CharField(max_length=1024)
 
 
+@functools.lru_cache(maxsize=65536)
 def parse_version(version: str) -> DebianVersion | None:
     """
     Parse a version string into a Debian version for constraint checks.
@@ -318,8 +319,10 @@ class AffectedProduct(models.Model):
     package_name = models.CharField(max_length=2048, null=True, default=None)
     platforms = models.ManyToManyField(Platform)
     repo = models.CharField(max_length=2048, null=True, default=None)
+    # What the record says about the versions that none of `versions` covers.
+    # None when it has no `defaultStatus`, which is not the same as an explicit `unknown`.
     default_status = models.CharField(
-        max_length=126, choices=Status.choices, default=Status.UNKNOWN
+        max_length=126, choices=Status.choices, null=True, default=None
     )
     versions = models.ManyToManyField(Version)
     cpes = models.ManyToManyField(Cpe)

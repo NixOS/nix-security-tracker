@@ -28,7 +28,11 @@ from shared.models.linkage import (
     ProvenanceFlags,
 )
 from shared.models.nix_evaluation import NixChannel, NixDerivation, NixEvaluation
-from shared.models.package import Package
+
+
+@pytest.fixture(autouse=True)
+def debug_mode(settings: Any) -> None:
+    settings.DEBUG = True
 
 
 def _export(proposal: CVEDerivationClusterProposal) -> dict[str, Any]:
@@ -53,8 +57,8 @@ def _sample_api_record(cve_id: str = "CVE-2026-9001") -> dict[str, Any]:
         "status": "accepted",
         "rejection_reason": None,
         "comment": None,
-        "rejection_match_count": None,
-        "rejection_max_matches_limit": None,
+        "too_many_matches_count": None,
+        "too_many_matches_limit": None,
         "algorithm_version": 1,
         "derivationclusterproposallink_set": [
             {
@@ -278,7 +282,6 @@ def test_import_roundtrip_from_page_files(
     PackageOverlay.objects.create(
         suggestion=proposal,
         package_attribute="foobar.tests",
-        package=Package.objects.get_or_create(name="foobar.tests")[0],
         type=PackageOverlay.Type.IGNORED,
     )
 
@@ -408,6 +411,36 @@ def test_purge_removes_imported_training_data(tmp_path: Path, db: None) -> None:
     assert NixEvaluation.objects.filter(
         on_branches__name=BENCHMARK_RELEASE_BRANCH
     ).exists()
+
+
+@pytest.mark.parametrize(
+    "command, arguments",
+    [
+        ("import_matching_training_data", lambda pages: ["--input", str(pages)]),
+        ("purge_matching_training_data", lambda pages: []),
+    ],
+)
+def test_refused_outside_debug_mode(
+    tmp_path: Path,
+    settings: Any,
+    db: None,
+    command: str,
+    arguments: Callable[[Path], list[str]],
+) -> None:
+    (tmp_path / "page-00001.json").write_text(
+        json.dumps([_sample_api_record("CVE-2026-cmd-nodebug")]) + "\n",
+        encoding="utf-8",
+    )
+    call_command(
+        "import_matching_training_data", "--input", str(tmp_path), stdout=StringIO()
+    )
+    before = set(CveRecord.objects.values_list("pk", flat=True))
+    settings.DEBUG = False
+
+    with pytest.raises(CommandError):
+        call_command(command, *arguments(tmp_path), stdout=StringIO())
+
+    assert set(CveRecord.objects.values_list("pk", flat=True)) == before
 
 
 def test_purge_training_corpus_empty(db: None) -> None:

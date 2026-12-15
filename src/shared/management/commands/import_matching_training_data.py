@@ -8,7 +8,9 @@ from pathlib import Path
 from typing import Any
 
 import pgtrigger
+from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
+from django.db import transaction
 
 from shared.matching_training_data import ensure_benchmark_evaluation
 from shared.matching_training_data import serializers as mtd
@@ -59,6 +61,9 @@ class Command(BaseCommand):
         )
 
     def handle(self, *args: Any, **options: Any) -> None:
+        if not settings.DEBUG:
+            raise CommandError("Training data can only be imported in debug mode.")
+
         input_dir: Path = options["input"]
         if not input_dir.is_dir():
             raise CommandError(f"Input directory does not exist: {input_dir}")
@@ -70,29 +75,33 @@ class Command(BaseCommand):
         # Quiet the import: pgpubsub insert triggers would otherwise enqueue
         # cache/linkage notifications for every synthetic proposal.
         with pgtrigger.ignore():
-            ensure_benchmark_evaluation()
+            evaluation = ensure_benchmark_evaluation()
+            organization = mtd.ensure_training_organization()
             for page_path in pages:
                 page_records = _load_records(page_path)
-                for raw in page_records:
-                    if limit is not None and imported >= limit:
-                        self.stdout.write(
-                            self.style.SUCCESS(
-                                f"Imported {imported} record(s) (--limit reached)."
+                with transaction.atomic():
+                    for raw in page_records:
+                        if limit is not None and imported >= limit:
+                            self.stdout.write(
+                                self.style.SUCCESS(
+                                    f"Imported {imported} record(s) (--limit reached)."
+                                )
                             )
-                        )
-                        return
+                            return
 
-                    cve_id = raw["cve_id"]
-                    try:
-                        serializer = mtd.CVEDerivationClusterProposal(data=raw)
-                        serializer.is_valid(raise_exception=True)
-                        serializer.save()
-                    except Exception as exc:
-                        raise CommandError(
-                            f"Failed importing {cve_id} from {page_path.name}"
-                        ) from exc
+                        cve_id = raw["cve_id"]
+                        try:
+                            serializer = mtd.CVEDerivationClusterProposal(data=raw)
+                            serializer.is_valid(raise_exception=True)
+                            serializer.save(
+                                evaluation=evaluation, organization=organization
+                            )
+                        except Exception as exc:
+                            raise CommandError(
+                                f"Failed importing {cve_id} from {page_path.name}"
+                            ) from exc
 
-                    imported += 1
+                        imported += 1
                 self.stdout.write(
                     f"Imported {len(page_records)} record(s) from {page_path.name} "
                     f"({imported} total)"

@@ -13,6 +13,7 @@ from shared.notify_users import create_package_subscription_notifications
 from webview.models import Notification
 
 from .routes import NOTIFICATIONS
+from .waits import saved
 
 
 def test_notification_center_shows_notification(
@@ -84,12 +85,13 @@ def test_toggle_notification_read_updates_badge(
     expect(as_staff.get_by_test_id("notification-bell-count")).to_have_text("1")
 
     toggle = as_staff.get_by_test_id(f"notification-{notification.id}-toggle-read")
-    toggle.click()
+    with saved(as_staff):
+        toggle.click()
     expect(as_staff.get_by_test_id("notification-bell-count")).to_have_count(0)
     expect(toggle).to_have_text("Mark unread")
 
     # Toggling again marks it unread, restoring the badge.
-    with as_staff.expect_response(lambda response: response.ok):
+    with saved(as_staff):
         # Wait for the server interaction before the subsequent page reload.
         toggle.click()
     expect(as_staff.get_by_test_id("notification-bell-count")).to_have_text("1")
@@ -225,7 +227,7 @@ def test_clear_read_resets_to_page_one(
         make_maintainer_notification(staff)
 
     as_staff.goto(live_server.url + NOTIFICATIONS)
-    with as_staff.expect_response(lambda response: response.ok):
+    with saved(as_staff):
         # Wait for the server interaction before the subsequent page reload.
         as_staff.get_by_test_id("notifications-mark-all-read").click()
     expect(as_staff.get_by_role("button", name="Mark unread")).to_have_count(10)

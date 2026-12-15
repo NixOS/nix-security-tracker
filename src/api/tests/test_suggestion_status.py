@@ -69,6 +69,15 @@ from shared.models.linkage import (
             200,
             None,
         ),
+        (
+            CVEDerivationClusterProposal.Status.PENDING,
+            CVEDerivationClusterProposal.Status.REJECTED,
+            {
+                "rejection_reason": CVEDerivationClusterProposal.RejectionReason.MAX_MATCHES_EXCEEDED
+            },
+            400,
+            "max_matches_exceeded",
+        ),
     ],
 )
 def test_suggestion_change_state(

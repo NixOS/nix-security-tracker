@@ -17,14 +17,14 @@ from django.utils.functional import classproperty
 from django.utils.translation import gettext_lazy as _
 
 import shared.models.cached
-from shared.models.cve import AffectedProduct, CveRecord, Reference, Version
+from shared.models.cve import AffectedProduct, CveRecord, Version
 from shared.models.nix_evaluation import (
     NixDerivation,
     NixEvaluation,
     NixMaintainer,
     TimeStampMixin,
 )
-from shared.models.package import Package, PackageAttrpath
+from shared.models.package import Package
 from shared.package_clustering import cluster_packages
 
 
@@ -462,9 +462,11 @@ class CVEDerivationClusterProposal(TimeStampMixin):
             "hardware_only_cpe",
             _("hardware only"),
         )
+        # NOTE(@florentc): Suggestions with too many matches now stay untriaged.
+        # This reason only remains on suggestions dismissed automatically before that.
         MAX_MATCHES_EXCEEDED = (
             "max_matches_exceeded",
-            _("max. allowed matches exceeded"),
+            _("max. allowed matches exceeded (archived)"),
         )
         KNOWN_VULNERABILITY = (
             "known_vulnerability",
@@ -481,7 +483,7 @@ class CVEDerivationClusterProposal(TimeStampMixin):
 
     @classproperty
     def CURRENT_ALGORITHM_VERSION(cls) -> int:  # noqa: N802
-        return 2
+        return 3
 
     cached: "shared.models.cached.CachedSuggestions"
 
@@ -529,8 +531,9 @@ class CVEDerivationClusterProposal(TimeStampMixin):
         help_text=_("Reason for rejection (automatic or manual)"),
     )
 
-    rejection_match_count = models.PositiveIntegerField(null=True, blank=True)
-    rejection_max_matches_limit = models.PositiveIntegerField(null=True, blank=True)
+    # Set only when the matcher last found more derivations than the limit, so it linked none.
+    too_many_matches_count = models.PositiveIntegerField(null=True, blank=True)
+    too_many_matches_limit = models.PositiveIntegerField(null=True, blank=True)
 
     algorithm_version = models.IntegerField(
         default=0,
@@ -538,16 +541,15 @@ class CVEDerivationClusterProposal(TimeStampMixin):
     )
 
     @property
+    def too_many_matches(self) -> bool:
+        return self.too_many_matches_count is not None
+
+    @property
     def is_frozen(self) -> bool:
         return self.status not in [
             CVEDerivationClusterProposal.Status.PENDING,
             CVEDerivationClusterProposal.Status.ACCEPTED,
         ]
-
-    @property
-    def references(self) -> list[Reference]:
-        """Get all unique references from all containers of the CVE attached to this suggestion."""
-        return list(Reference.objects.filter(container__cve=self.cve).distinct())
 
     def affected_version_constraints(self) -> models.QuerySet[Version]:
         """
@@ -716,11 +718,6 @@ class CVEDerivationClusterProposal(TimeStampMixin):
         with transaction.atomic():
             self._lock()
             self.check_ignore_packages(package_attributes)
-            package_ids = dict(
-                PackageAttrpath.objects.filter(
-                    attrpath__in=package_attributes
-                ).values_list("attrpath", "package_id")
-            )
             # A package that was added manually and then found by the matcher on rematch is both.
             # Ignoring it replaces the addition.
             added = self.package_overlays.filter(
@@ -735,10 +732,7 @@ class CVEDerivationClusterProposal(TimeStampMixin):
             for package_attribute in package_attributes:
                 self.package_overlays.get_or_create(
                     package_attribute=package_attribute,
-                    defaults={
-                        "type": PackageOverlay.Type.IGNORED,
-                        "package_id": package_ids[package_attribute],
-                    },
+                    defaults={"type": PackageOverlay.Type.IGNORED},
                 )
             if replaced:
                 # Unlinking may have dropped derivations the matcher did not find.
@@ -844,12 +838,6 @@ class CVEDerivationClusterProposal(TimeStampMixin):
                         + ", ".join(unlinked)
                     }
                 )
-            # Linking clustered the derivations, which recorded their attribute paths.
-            package_ids = dict(
-                PackageAttrpath.objects.filter(
-                    attrpath__in=package_attributes
-                ).values_list("attrpath", "package_id")
-            )
             # An ignored package the matcher no longer finds can't be restored, only added again.
             ignored = {
                 overlay.package_attribute: overlay
@@ -862,13 +850,11 @@ class CVEDerivationClusterProposal(TimeStampMixin):
             for package_attribute in dict.fromkeys(package_attributes):
                 if overlay := ignored.get(package_attribute):
                     overlay.type = PackageOverlay.Type.ADDITIONAL
-                    overlay.package_id = package_ids[package_attribute]
-                    overlay.save(update_fields=["type", "package"])
+                    overlay.save(update_fields=["type"])
                 else:
                     self.package_overlays.create(
                         package_attribute=package_attribute,
                         type=PackageOverlay.Type.ADDITIONAL,
-                        package_id=package_ids[package_attribute],
                     )
             self._rebuild_package_cache()
 
@@ -956,9 +942,11 @@ class CVEDerivationClusterProposal(TimeStampMixin):
             unavailable_packages,
         )
 
-        derivations = linked_derivations(self)
+        derivations = linked_derivations([self])[self.pk]
+        # Not `self.package_overlays.all()`, which could return stale prefetched overlays.
+        package_overlays = list(PackageOverlay.objects.filter(suggestion=self))
         packages = suggestion_packages(
-            self, list(self.affected_version_constraints()), derivations
+            list(self.affected_version_constraints()), derivations, package_overlays
         )
         maintainers = categorize_maintainers(
             packages,
@@ -970,7 +958,7 @@ class CVEDerivationClusterProposal(TimeStampMixin):
             for attribute, entry in packages.items()
         }
         self.cached.payload["unavailable_packages"] = unavailable_packages(
-            self, packages
+            package_overlays, packages
         )
         self.cached.payload["maintainers"] = {
             str(github_id): entry.model_dump(mode="json")
@@ -1290,30 +1278,10 @@ class CVEDerivationClusterProposal(TimeStampMixin):
                         "rejection_reason": "Rejecting a suggestion requires a reason or a comment"
                     }
                 )
-            elif self.rejection_reason == self.RejectionReason.MAX_MATCHES_EXCEEDED:
-                if (
-                    self.rejection_match_count is not None
-                    and self.rejection_max_matches_limit is not None
-                ):
-                    pass
-                elif (
-                    self.rejection_match_count is None
-                    and self.rejection_max_matches_limit is None
-                ):
-                    raise ValidationError(
-                        {
-                            "rejection_reason": "MAX_MATCHES_EXCEEDED requires match count and limit"
-                        }
-                    )
-                else:
-                    raise ValidationError(
-                        {
-                            "rejection_reason": "MAX_MATCHES_EXCEEDED requires both match count and limit"
-                        }
-                    )
             elif self.rejection_reason in (
                 None,  # when comment is set
                 self.RejectionReason.EXCLUSIVELY_HOSTED_SERVICE,
+                self.RejectionReason.MAX_MATCHES_EXCEEDED,
                 self.RejectionReason.NOT_IN_NIXPKGS,
                 self.RejectionReason.HARDWARE_ONLY_CPE,
                 self.RejectionReason.KNOWN_VULNERABILITY,
@@ -1331,6 +1299,14 @@ class CVEDerivationClusterProposal(TimeStampMixin):
                         "rejection_reason": "Cannot set rejection reason on suggeston that is not rejected"
                     }
                 )
+        if (self.too_many_matches_count is None) != (
+            self.too_many_matches_limit is None
+        ):
+            raise ValidationError(
+                {
+                    "too_many_matches_count": "Too many matches requires both the match count and the limit"
+                }
+            )
         if self.in_issue_draft and self.status != SuggestionStatus.ACCEPTED:
             raise ValidationError(
                 {
@@ -1392,15 +1368,6 @@ class MaintainerOverlay(Overlay):
     pghistory.ManualEvent("package.ignore"),
     pghistory.ManualEvent("package.add"),
     pghistory.ManualEvent("package.delete"),
-    attrs={
-        "package": models.ForeignKey(
-            Package,
-            on_delete=models.RESTRICT,
-            # Like pghistory's own copies of tracked references, keep history out of the package's reverse relations.
-            related_name="+",
-            related_query_name="+",
-        )
-    },
 )
 class PackageOverlay(Overlay):
     """
@@ -1409,11 +1376,6 @@ class PackageOverlay(Overlay):
 
     package_attribute = models.CharField(max_length=255)
 
-    package = models.ForeignKey(
-        Package,
-        on_delete=models.RESTRICT,
-        related_name="overlays",
-    )
     suggestion = models.ForeignKey(
         CVEDerivationClusterProposal,
         related_name="package_overlays",

@@ -192,9 +192,7 @@ def make_affected_product(data: dict[str, Any]) -> models.AffectedProduct:
     ctx["collection_url"] = data.get("collectionURL")
     ctx["package_name"] = data.get("packageName")
     ctx["repo"] = data.get("repo")
-    ctx["default_status"] = data.get(
-        "defaultStatus", models.AffectedProduct.Status.UNKNOWN
-    )
+    ctx["default_status"] = data.get("defaultStatus")
 
     obj = models.AffectedProduct.objects.create(**ctx)
     obj.platforms.set(map(make_platform, data.get("platforms", [])))

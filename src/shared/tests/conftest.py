@@ -11,6 +11,8 @@ from django.conf import settings
 from django.contrib.auth.models import Group, User
 from django.utils import timezone
 from knox.models import AuthToken
+from pytest_postgresql import factories
+from pytest_postgresql.executor import PostgreSQLExecutor
 
 from shared.cache_suggestions import cache_suggestion
 from shared.fetchers import make_metrics
@@ -45,6 +47,18 @@ from shared.models.package import Package, PackageAttrpath, PackageDerivation
 from shared.notify_users import create_package_subscription_notifications
 from shared.package_clustering import cluster_packages
 from webview.models import SuggestionNotification as Notification
+
+postgresql_proc = factories.postgresql_proc()
+
+
+@pytest.fixture(scope="session")
+def django_db_modify_db_settings(postgresql_proc: PostgreSQLExecutor) -> None:
+    settings.DATABASES["default"].update(
+        HOST=postgresql_proc.host,
+        PORT=postgresql_proc.port,
+        USER=postgresql_proc.user,
+        PASSWORD=postgresql_proc.password or "",
+    )
 
 
 @pytest.fixture
@@ -379,10 +393,14 @@ def make_suggestion(
         age: timedelta = timedelta(0),
         algorithm_version: int | None = None,
         packages: dict[NixDerivation, Package] = {},
+        too_many_matches_count: int | None = None,
+        too_many_matches_limit: int | None = None,
     ) -> CVEDerivationClusterProposal:
         suggestion = CVEDerivationClusterProposal.objects.create(
             status=status,
             rejection_reason=rejection_reason,
+            too_many_matches_count=too_many_matches_count,
+            too_many_matches_limit=too_many_matches_limit,
             in_issue_draft=in_issue_draft,
             cve=container.cve,
             comment=comment,
