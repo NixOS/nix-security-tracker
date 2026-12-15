@@ -78,6 +78,7 @@ $(nix-build -A tests.vm.driverInteractive)/bin/nixos-test-driver
 ## Working without the VM
 
 For a faster edit-test loop, run tests and the web server directly on your host.
+This covers the Django tests and the web interface, but not the workers, the evaluator or nginx: use the VM for those.
 Enter the development shell with test settings and dummy credentials:
 
 ```console
@@ -97,15 +98,15 @@ The `webview` tests and the web server need a frontend build:
 (cd frontend && npx vite build --configLoader runner)
 ```
 
-Start a local database and the web server:
+Start a local database, apply migrations and run the web server:
 
 ```console
-pg-up
-manage migrate
-manage runserver
+dev-server
 ```
 
-Data lives in `.dev/`; stop the database with `pg-down`.
+It stops the database when it exits, unless the database was already running.
+For other `manage` commands, start the database with `pg-up` and stop it with `pg-down`.
+Data lives in `.dev/`.
 Logging in with GitHub won't work with the dummy credentials.
 
 ## Debugging

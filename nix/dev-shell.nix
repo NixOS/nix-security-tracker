@@ -60,6 +60,25 @@ let
       exec ${package.pythonEnv}/bin/python ${lib.escapeShellArg root}/src/manage.py "$@"
     '';
   };
+
+  # Stops the database on exit, unless it was already running.
+  dev-server = writeShellApplication {
+    name = "dev-server";
+    runtimeInputs = [
+      pg-up
+      pg-down
+      manage
+      postgresql
+    ];
+    text = ''
+      if ! pg_ctl -D ${lib.escapeShellArg pgdata} status >/dev/null; then
+        trap pg-down EXIT
+      fi
+      pg-up
+      manage migrate
+      manage runserver "$@"
+    '';
+  };
 in
 mkShellNoCC {
   inputsFrom = [ shell ];
@@ -67,6 +86,7 @@ mkShellNoCC {
     pg-up
     pg-down
     manage
+    dev-server
     postgresql
   ];
 

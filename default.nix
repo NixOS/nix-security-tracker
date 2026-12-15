@@ -173,6 +173,7 @@ rec {
     passthru = { inherit dev; };
   };
 
+  # Not in `shell`: it evaluates the VM test and pulls in browsers for the `webview` tests.
   dev = pkgs.callPackage ./nix/dev-shell.nix {
     inherit shell package django-env;
     postgresql = tests.vm.nodes.server.services.postgresql.package;
