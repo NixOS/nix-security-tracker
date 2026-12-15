@@ -3,13 +3,11 @@ import re
 from django.conf import settings
 from django.contrib.postgres import fields
 from django.contrib.postgres.indexes import BTreeIndex, GinIndex, OpClass
-from django.contrib.postgres.search import SearchVectorField
 from django.core.exceptions import ObjectDoesNotExist
 from django.db import models
 from django.db.models import F, Window
 from django.db.models.functions import RowNumber, Upper
 from django.utils.translation import gettext_lazy as _
-from pgtrigger import UpdateSearchVector
 
 SHA1_COMMIT_REGEX = r"^[0-9a-f]{40}$"
 
@@ -354,8 +352,6 @@ class NixDerivation(models.Model):
         NixEvaluation, related_name="derivations", on_delete=models.PROTECT
     )
 
-    search_vector = SearchVectorField(null=True)
-
     def __str__(self) -> str:
         hash = self.derivation_path.split("-")[0].split("/")[-1]
         return f"{self.name} {hash[:8]}"
@@ -376,17 +372,4 @@ class NixDerivation(models.Model):
                 name="nixderivation_name_trgm_idx",
             ),
             BTreeIndex(fields=["attribute"]),
-            GinIndex(fields=["search_vector"]),
-        ]
-
-        triggers = [
-            # Add a trigger to maintain the search vector updated with row changes
-            UpdateSearchVector(
-                name="attribute_name_search_vector_idx",
-                vector_field="search_vector",
-                document_fields=[
-                    "attribute",
-                    "name",
-                ],
-            )
         ]
