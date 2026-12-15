@@ -1,5 +1,5 @@
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from django.db import connection
@@ -8,6 +8,7 @@ from django.utils import timezone
 from rest_framework.reverse import reverse
 from rest_framework.test import APIClient
 
+from api.issues.views import AwareDateTimeField
 from shared.models.cve import Container
 from shared.models.issue import EventType, GitHubItem, NixpkgsIssue
 from shared.models.linkage import CVEDerivationClusterProposal
@@ -210,6 +211,48 @@ def test_list_issues_filter_by_state(
 def test_list_issues_rejects_unknown_state(db: None) -> None:
     response = APIClient().get(list_url(), {"state": "bogus"})
     assert response.status_code == 400
+
+
+def test_list_issues_filter_by_change(
+    make_container: Callable[..., Container],
+    make_issue: Callable[..., NixpkgsIssue],
+) -> None:
+    """
+    Only issues changed at or after the given time are listed.
+    """
+    edited = make_issue(container=make_container(cve_id="CVE-2026-1111"))
+    make_issue(container=make_container(cve_id="CVE-2026-2222"))
+    since = timezone.now()
+    edited.title = "Edited title"
+    edited.save()
+
+    response = APIClient().get(list_url(), {"changed_since": since.isoformat()})
+    assert response.status_code == 200
+    assert [item["code"] for item in response.data["results"]] == [edited.code]
+
+
+@pytest.mark.parametrize(
+    "since",
+    [
+        "2026-03-10T12:34:56.123456Z",
+        "2026-03-10T14:34:56.123456+02:00",
+        "2026-03-10T07:34:56.123456-05:00",
+    ],
+)
+def test_change_timestamp_offsets_name_the_same_instant(since: str) -> None:
+    assert AwareDateTimeField().clean(since) == datetime(
+        2026, 3, 10, 12, 34, 56, 123456, tzinfo=UTC
+    )
+
+
+@pytest.mark.parametrize(
+    "since",
+    ["not-a-timestamp", "2026-02-30T12:00:00Z", "2026-03-10", "2026-03-10T12:34:56"],
+)
+def test_list_issues_rejects_invalid_change_timestamp(db: None, since: str) -> None:
+    response = APIClient().get(list_url(), {"changed_since": since})
+    assert response.status_code == 400
+    assert "changed_since" in response.data
 
 
 def test_issue_detail_by_code(
