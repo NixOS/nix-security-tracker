@@ -1,17 +1,21 @@
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 
 import pytest
 import responses
+from django.utils import timezone
+from freezegun import freeze_time
 from github import Github
 
 from shared.ingest_github_events import BATCH_SIZE, sync_github_events
+from shared.models.cve import Container
 from shared.models.issue import (
     ISSUE_COMPLETED,
     ISSUE_OPENED,
     PULL_REQUEST_CLOSED,
     PULL_REQUEST_MERGED,
     PULL_REQUEST_OPENED,
+    GitHubClosingReference,
     GitHubEvent,
     GitHubItem,
     GitHubSyncError,
@@ -301,6 +305,80 @@ def test_closing_pull_request_is_tracked_regardless_of_owner_case(
     sync_github_events(Github())
 
     assert item.closed_by.exists()
+
+
+def test_closing_pull_request_changes_are_issue_changes(
+    make_issue: Callable[..., NixpkgsIssue],
+    make_container: Callable[..., Container],
+    fake_github: FakeGitHub,
+) -> None:
+    """
+    An issue counts as changed when a known pull request starts or stops closing its GitHub issue.
+    Syncing the same data again changes nothing.
+    """
+    fixed, unfixed, also_unfixed = (
+        make_issue(container=make_container(cve_id=cve_id))
+        for cve_id in ("CVE-2026-1111", "CVE-2026-2222", "CVE-2026-3333")
+    )
+    GitHubItem.objects.create(
+        owner="NixOS",
+        repository="nixpkgs",
+        number=1,
+        kind=GitHubItem.Kind.ISSUE,
+    ).nixpkgs_issues.add(fixed)
+    GitHubItem.objects.create(
+        owner="NixOS",
+        repository="nixpkgs",
+        number=3,
+        kind=GitHubItem.Kind.ISSUE,
+    ).nixpkgs_issues.add(unfixed, also_unfixed)
+    pull_request = PullRequest(
+        "NixOS/nixpkgs",
+        2,
+        created_at=datetime(2026, 10, 2),
+        timeline=[MergedEvent(created_at=datetime(2026, 10, 3))],
+    )
+    github_issue = Issue("NixOS/nixpkgs", 3, created_at=datetime(2026, 10, 1))
+    fake_github.items = [
+        Issue(
+            "NixOS/nixpkgs",
+            1,
+            created_at=datetime(2026, 10, 1),
+            closed_by=[pull_request],
+        ),
+        github_issue,
+        pull_request,
+    ]
+    first_sync = timezone.now() + timedelta(days=1)
+    with freeze_time(first_sync):
+        sync_github_events(Github())
+
+    added = first_sync + timedelta(days=1)
+    github_issue.closed_by = [pull_request]
+    with freeze_time(added):
+        sync_github_events(Github())
+
+    assert set(NixpkgsIssue.objects.changed_since(added)) == {unfixed, also_unfixed}
+    assert not NixpkgsIssue.objects.changed_since(
+        added + timedelta(microseconds=1)
+    ).exists()
+
+    removed = added + timedelta(days=1)
+    github_issue.closed_by = []
+    with freeze_time(removed):
+        sync_github_events(Github())
+
+    assert set(NixpkgsIssue.objects.changed_since(removed)) == {
+        unfixed,
+        also_unfixed,
+    }
+
+    repeated = removed + timedelta(days=1)
+    with freeze_time(repeated):
+        sync_github_events(Github())
+
+    assert not NixpkgsIssue.objects.changed_since(repeated).exists()
+    assert GitHubClosingReference.objects.get().created_at == first_sync
 
 
 @pytest.mark.parametrize("close_delay", [timedelta(0), timedelta(seconds=1)])
