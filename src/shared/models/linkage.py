@@ -600,8 +600,9 @@ class CVEDerivationClusterProposal(TimeStampMixin):
             parent_evaluation__in=NixEvaluation.objects.latest_completed_per_branch(),
             metadata__isnull=False,
         )
-        cluster_packages(candidates, update_packages=True)
-        # Clustering skips derivations another transaction is clustering at the same time.
+        cluster_packages(candidates, update_packages=True, lock_timeout=0)
+        # Clustering skips derivations another transaction is clustering at the same time,
+        # and skips the whole batch if another transaction holds the clustering lock.
         # Read once, so concurrent clustering can't change the result halfway through.
         derivations = dict(
             candidates.filter(package_link__isnull=False).values_list("pk", "attribute")
