@@ -354,8 +354,10 @@ def cache_suggestions(
     # Not under the suggestion locks: clustering takes locks of its own, which it would then keep for as long as the suggestions stay locked.
     cluster_packages(
         NixDerivation.objects.filter(
-            cve_links_proposals__in=suggestions, package_link__isnull=True
-        )
+            cve_links_proposals__in=suggestions,
+            package_link__isnull=True,
+        ),
+        lock_timeout=0,
     )
 
     with lock_suggestions(suggestions, skip_locked=skip_locked) as lock:
