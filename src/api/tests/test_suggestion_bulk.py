@@ -2,7 +2,11 @@ from collections.abc import Callable
 
 import pytest
 from django.core.cache import cache
+from django.core.exceptions import ValidationError
+from django.db import connection, transaction
 from django.test import override_settings
+from django.test.utils import CaptureQueriesContext
+from pytest_mock import MockerFixture
 from rest_framework.reverse import reverse
 from rest_framework.test import APIClient
 
@@ -551,6 +555,117 @@ def test_bulk_references_restores_a_reference_everywhere(
         suggestion.refresh_from_db()
         references = suggestion.cached.payload["url_references"]
         assert references[REFERENCE_URL]["status"] == "active"
+
+
+def test_bulk_edits_refuse_a_selection_holding_frozen_suggestions(
+    make_container: Callable[..., Container],
+    make_cached_suggestion: Callable[..., CVEDerivationClusterProposal],
+    drv: NixDerivation,
+    maintainer: NixMaintainer,
+    frozen: dict,
+    staff_client: APIClient,
+) -> None:
+    container = make_container(references=[(REFERENCE_NAME, REFERENCE_URL, [])])
+    editable = make_cached_suggestion(container=container)
+    frozen_suggestion = make_cached_suggestion(container=container, **frozen)
+    for url, data in [
+        (PACKAGES_URL, {"package_attributes": [drv.attribute], "ignored": True}),
+        (MAINTAINERS_URL, {"github_id": maintainer.github_id, "ignored": True}),
+        (REFERENCES_URL, {"reference_url": REFERENCE_URL, "ignored": True}),
+    ]:
+        response = staff_client.patch(
+            f"{url}?package={drv.attribute}", data, format="json"
+        )
+        assert response.status_code == 400
+        assert list(response.data["reasons"]) == [str(frozen_suggestion.pk)]
+    for suggestion in (editable, frozen_suggestion):
+        suggestion.refresh_from_db()
+        payload = suggestion.cached.payload
+        assert payload["packages"][drv.attribute]["status"] == "active"
+        assert payload["maintainers"][str(maintainer.github_id)]["status"] == "active"
+        assert payload["url_references"][REFERENCE_URL]["status"] == "active"
+
+
+def test_single_edits_refuse_a_frozen_suggestion(
+    make_container: Callable[..., Container],
+    make_cached_suggestion: Callable[..., CVEDerivationClusterProposal],
+    drv: NixDerivation,
+    maintainer: NixMaintainer,
+    frozen: dict,
+    committer_client: APIClient,
+) -> None:
+    container = make_container(references=[(REFERENCE_NAME, REFERENCE_URL, [])])
+    suggestion = make_cached_suggestion(container=container, **frozen)
+    for route, method, data in [
+        ("packages", "patch", {"package_attributes": [drv.attribute], "ignored": True}),
+        ("packages", "post", {"package_attributes": [drv.attribute]}),
+        ("maintainers", "patch", {"github_id": maintainer.github_id, "ignored": True}),
+        ("maintainers", "post", {"github_handle": "alice"}),
+        ("references", "patch", {"reference_url": REFERENCE_URL, "ignored": True}),
+    ]:
+        url = reverse(
+            f"cvederivationclusterproposal-{route}", kwargs={"pk": suggestion.pk}
+        )
+        response = getattr(committer_client, method)(url, data, format="json")
+        assert response.status_code == 400
+        assert "cannot be edited" in str(response.data)
+    suggestion.refresh_from_db()
+    payload = suggestion.cached.payload
+    assert set(payload["maintainers"]) == {str(maintainer.github_id)}
+    assert payload["packages"][drv.attribute]["status"] == "active"
+    assert payload["maintainers"][str(maintainer.github_id)]["status"] == "active"
+    assert payload["url_references"][REFERENCE_URL]["status"] == "active"
+
+
+def test_single_edits_refuse_a_suggestion_frozen_meanwhile(
+    make_container: Callable[..., Container],
+    make_cached_suggestion: Callable[..., CVEDerivationClusterProposal],
+    drv: NixDerivation,
+    maintainer: NixMaintainer,
+    frozen: dict,
+    mocker: MockerFixture,
+) -> None:
+    mocker.patch(
+        "shared.github.fetch_user_info",
+        return_value={"id": 555, "login": "alice", "name": None, "email": None},
+    )
+    container = make_container(references=[(REFERENCE_NAME, REFERENCE_URL, [])])
+    suggestion = make_cached_suggestion(container=container)
+    suggestion.add_maintainer("alice")
+    # Another request freezes the suggestion after this one has loaded it.
+    meanwhile = CVEDerivationClusterProposal.objects.filter(pk=suggestion.pk)
+    if frozen["status"] == CVEDerivationClusterProposal.Status.PUBLISHED:
+        meanwhile.update(status=CVEDerivationClusterProposal.Status.ACCEPTED)
+    meanwhile.update(**frozen)
+    for edit in [
+        lambda: suggestion.ignore_packages([drv.attribute]),
+        lambda: suggestion.ignore_maintainer(maintainer.github_id),
+        lambda: suggestion.ignore_reference(REFERENCE_URL),
+        lambda: suggestion.add_maintainer("bob"),
+        lambda: suggestion.delete_maintainer(555),
+    ]:
+        suggestion.status = CVEDerivationClusterProposal.Status.PENDING
+        with pytest.raises(ValidationError, match="cannot be edited"):
+            edit()
+    suggestion.refresh_from_db()
+    payload = suggestion.cached.payload
+    assert set(payload["maintainers"]) == {str(maintainer.github_id), "555"}
+    assert payload["packages"][drv.attribute]["status"] == "active"
+    assert payload["maintainers"][str(maintainer.github_id)]["status"] == "active"
+    assert payload["url_references"][REFERENCE_URL]["status"] == "active"
+
+
+def test_frozen_check_locks_the_suggestion(
+    make_cached_suggestion: Callable[..., CVEDerivationClusterProposal],
+) -> None:
+    suggestion = make_cached_suggestion()
+    with transaction.atomic(), CaptureQueriesContext(connection) as queries:
+        suggestion.check_not_frozen()
+    assert any(
+        "FOR UPDATE" in query["sql"]
+        and CVEDerivationClusterProposal._meta.db_table in query["sql"]
+        for query in queries.captured_queries
+    )
 
 
 @override_settings(API_BULK_THROTTLE_SECURITY_TEAM="1/min")
