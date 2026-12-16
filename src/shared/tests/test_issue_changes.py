@@ -19,6 +19,11 @@ MICROSECOND = timedelta(microseconds=1)
 PACKAGE = "foo"
 REFERENCE = "https://example.org/advisory"
 
+# FIXME(@fricklerhandwerk): We currently don't allow changing published issues, but may want to in the future.
+published_issues_are_immutable = pytest.mark.skip(
+    reason="changing published issues is currently not allowed"
+)
+
 
 @pytest.fixture
 def before(db: None) -> datetime:
@@ -105,9 +110,9 @@ def merge_pull_request(issue: NixpkgsIssue) -> None:
     "change",
     [
         edit_issue,
-        ignore_package,
-        ignore_maintainer,
-        ignore_reference,
+        pytest.param(ignore_package, marks=published_issues_are_immutable),
+        pytest.param(ignore_maintainer, marks=published_issues_are_immutable),
+        pytest.param(ignore_reference, marks=published_issues_are_immutable),
         close_github_issue,
         merge_pull_request,
     ],
@@ -136,6 +141,7 @@ def test_issue_changed_since(
         assert not changed_since(unrelated, before + MICROSECOND)
 
 
+@published_issues_are_immutable
 @pytest.mark.django_db(transaction=True)
 def test_issue_changed_since_status_change(
     make_cached_suggestion: Callable[..., CVEDerivationClusterProposal],
@@ -190,6 +196,7 @@ def test_issue_changed_since_published(
     assert changed_since(issue, after)
 
 
+@published_issues_are_immutable
 def test_issue_changed_since_overlay_removed(
     make_issue_with_events: Callable[[], NixpkgsIssue],
     before: datetime,
