@@ -56,8 +56,9 @@ def handle_github_hook(request: HttpRequest) -> HttpResponse:
 
     # Sometimes the payload comes in as the request body, sometimes it comes in
     # as a POST parameter. This will handle either case.
-    if "payload" in request.POST:
-        payload = json.loads(request.POST["payload"])
+    form_payload = request.POST.get("payload")
+    if form_payload is not None:
+        payload = json.loads(form_payload)
     else:
         payload = json.loads(request.body)
 

@@ -158,7 +158,7 @@ class NixpkgsBranch(models.Model):
     class Meta:
         constraints = [
             models.CheckConstraint(
-                check=models.Q(head_sha1_commit__regex=SHA1_COMMIT_REGEX),
+                condition=models.Q(head_sha1_commit__regex=SHA1_COMMIT_REGEX),
                 name="nixpkgsbranch_head_sha1_commit_valid",
             )
         ]
@@ -216,7 +216,7 @@ class NixChannel(TimeStampMixin):
     class Meta:  # type: ignore[override]
         constraints = [
             models.CheckConstraint(
-                check=models.Q(head_sha1_commit__regex=SHA1_COMMIT_REGEX),
+                condition=models.Q(head_sha1_commit__regex=SHA1_COMMIT_REGEX),
                 name="nixchannel_head_sha1_commit_valid",
             )
         ]
@@ -305,7 +305,7 @@ class NixEvaluation(TimeStampMixin):
                 fields=["commit_sha1"], name="nixevaluation_commit_sha1_unique"
             ),
             models.CheckConstraint(
-                check=models.Q(commit_sha1__regex=SHA1_COMMIT_REGEX),
+                condition=models.Q(commit_sha1__regex=SHA1_COMMIT_REGEX),
                 name="nixevaluation_commit_sha1_valid",
             ),
         ]
