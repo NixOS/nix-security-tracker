@@ -37,9 +37,9 @@
     },
     "github-graphql-schema": {
       "type": "Url",
-      "url": "https://raw.githubusercontent.com/github/docs/e1895d327f61625f8496b8039512870047d62cc4/src/graphql/data/fpt/schema.docs.graphql",
+      "url": "https://raw.githubusercontent.com/github/docs/ccfc6c70f93de0ad357f5471c2198a1edbf70005/src/graphql/data/fpt/schema.docs.graphql",
       "unpack": false,
-      "hash": "sha256-KsA1RXop2hMTjFFy449m2KsjskFw3n2FhNx8ua+I2DE="
+      "hash": "sha256-6qBQORDBtffgPq5M0INdXjwR+3sn/uvQQoXsNl5jSZI="
     },
     "grafana-dashboard-node": {
       "type": "Url",
@@ -62,9 +62,9 @@
       },
       "branch": "main",
       "submodules": false,
-      "revision": "0a05bde7872e08ba12892034e67a1ab037e4e9b4",
-      "url": "https://github.com/nixos/infra/archive/0a05bde7872e08ba12892034e67a1ab037e4e9b4.tar.gz",
-      "hash": "sha256-5MWNSDC9UQDHuKe4Gd0SB0gL+iYJHXSy59fley7nrQw="
+      "revision": "5843dd6a7ad6ba8563a359bbbb42201889e3d0ce",
+      "url": "https://github.com/nixos/infra/archive/5843dd6a7ad6ba8563a359bbbb42201889e3d0ce.tar.gz",
+      "hash": "sha256-rRRmuO+cCyImZphM0B5ksnvewFwBxmI1V05ukapbYV4="
     },
     "nixos-logo": {
       "type": "Url",
@@ -82,8 +82,8 @@
       "type": "Channel",
       "name": "nixos-unstable",
       "artifact": "nixexprs.tar.xz",
-      "url": "https://releases.nixos.org/nixos/unstable/nixos-27.05pre1139489.a349d4b3ce42/nixexprs.tar.xz",
-      "hash": "sha256-/BtPGTioJrhfoKmAmXocXl74Wx/yhWGm0HCiJ/Fvmmk="
+      "url": "https://releases.nixos.org/nixos/unstable/nixos-27.05pre1143173.0e38b80e8995/nixexprs.tar.xz",
+      "hash": "sha256-Tc0WyYoS6/KxHqm+f/ooxVXN+gkCKskTbI52wMeiFdI="
     },
     "pre-commit-hooks": {
       "type": "Git",
