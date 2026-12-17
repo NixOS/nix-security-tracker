@@ -11,6 +11,7 @@ from shared.listeners.automatic_linkage import refresh_suggestion_derivation_lin
 from shared.models import NixDerivation, NixEvaluation
 from shared.models.linkage import CVEDerivationClusterProposal
 from shared.package_clustering import cluster_packages
+from shared.snapshot import update_branch_snapshot
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +27,11 @@ def cluster_after_evaluation(old: NixEvaluation, new: NixEvaluation) -> None:
     if old.state == new.state or new.state in PENDING_STATES:
         return
     if new.state == NixEvaluation.EvaluationState.COMPLETED:
+        # Before clustering, which moves descriptions and homepages from the derivations to their packages.
+        # A snapshot that fails is logged, and the next evaluation or deployment catches up.
+        # By name, the order in which other code locks several branches, so that they can't deadlock.
+        for branch in new.on_branches.order_by("name"):
+            update_branch_snapshot(new, branch)
         logger.info("Clustering derivations from evaluation %s", new)
         result = cluster_packages(
             NixDerivation.objects.filter(parent_evaluation_id=new.pk),

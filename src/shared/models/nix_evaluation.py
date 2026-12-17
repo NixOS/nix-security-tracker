@@ -3,13 +3,11 @@ import re
 from django.conf import settings
 from django.contrib.postgres import fields
 from django.contrib.postgres.indexes import BTreeIndex, GinIndex, OpClass
-from django.contrib.postgres.search import SearchVectorField
 from django.core.exceptions import ObjectDoesNotExist
 from django.db import models
 from django.db.models import F, Window
 from django.db.models.functions import RowNumber, Upper
 from django.utils.translation import gettext_lazy as _
-from pgtrigger import UpdateSearchVector
 
 SHA1_COMMIT_REGEX = r"^[0-9a-f]{40}$"
 
@@ -151,11 +149,16 @@ class NixpkgsBranch(models.Model):
 
     name = models.CharField(max_length=126, primary_key=True)
     head_sha1_commit = models.CharField(max_length=40)
+    # The evaluation the `BranchAttribute` rows of this branch reflect.
+    # It only ever moves to a completed evaluation that was created later, see `shared.snapshot`.
+    current_evaluation = models.ForeignKey(
+        "NixEvaluation", null=True, on_delete=models.SET_NULL, related_name="+"
+    )
 
     class Meta:
         constraints = [
             models.CheckConstraint(
-                check=models.Q(head_sha1_commit__regex=SHA1_COMMIT_REGEX),
+                condition=models.Q(head_sha1_commit__regex=SHA1_COMMIT_REGEX),
                 name="nixpkgsbranch_head_sha1_commit_valid",
             )
         ]
@@ -213,7 +216,7 @@ class NixChannel(TimeStampMixin):
     class Meta:  # type: ignore[override]
         constraints = [
             models.CheckConstraint(
-                check=models.Q(head_sha1_commit__regex=SHA1_COMMIT_REGEX),
+                condition=models.Q(head_sha1_commit__regex=SHA1_COMMIT_REGEX),
                 name="nixchannel_head_sha1_commit_valid",
             )
         ]
@@ -302,7 +305,7 @@ class NixEvaluation(TimeStampMixin):
                 fields=["commit_sha1"], name="nixevaluation_commit_sha1_unique"
             ),
             models.CheckConstraint(
-                check=models.Q(commit_sha1__regex=SHA1_COMMIT_REGEX),
+                condition=models.Q(commit_sha1__regex=SHA1_COMMIT_REGEX),
                 name="nixevaluation_commit_sha1_valid",
             ),
         ]
@@ -349,8 +352,6 @@ class NixDerivation(models.Model):
         NixEvaluation, related_name="derivations", on_delete=models.PROTECT
     )
 
-    search_vector = SearchVectorField(null=True)
-
     def __str__(self) -> str:
         hash = self.derivation_path.split("-")[0].split("/")[-1]
         return f"{self.name} {hash[:8]}"
@@ -371,17 +372,4 @@ class NixDerivation(models.Model):
                 name="nixderivation_name_trgm_idx",
             ),
             BTreeIndex(fields=["attribute"]),
-            GinIndex(fields=["search_vector"]),
-        ]
-
-        triggers = [
-            # Add a trigger to maintain the search vector updated with row changes
-            UpdateSearchVector(
-                name="attribute_name_search_vector_idx",
-                vector_field="search_vector",
-                document_fields=[
-                    "attribute",
-                    "name",
-                ],
-            )
         ]
