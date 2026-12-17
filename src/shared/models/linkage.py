@@ -1615,7 +1615,8 @@ class PackageClusterProposalLink(models.Model):
     )
     package = models.ForeignKey(
         Package,
-        on_delete=models.PROTECT,
+        # Merging packages deletes the source package; refreshing the suggestion rebuilds its links.
+        on_delete=models.CASCADE,
         related_name="cve_links",
     )
     provenance_flags = models.IntegerField()

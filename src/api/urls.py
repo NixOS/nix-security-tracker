@@ -7,7 +7,12 @@ from api.matching.views import MatchingTrainingDataView
 from api.me import CurrentUserView
 from api.missing_cpes import MissingCPEsView
 from api.notifications.views import NotificationViewSet
-from api.packages.views import PackageExistsView, PackageSearchView
+from api.packages.views import (
+    PackageExistsView,
+    PackageMergeView,
+    PackageSearchView,
+    PackageSplitView,
+)
 from api.server_info import ServerInfoView
 from api.subscriptions.views import SubscriptionsViewSet
 from api.suggestions.views import SuggestionViewSet
@@ -24,6 +29,8 @@ urlpatterns = [
     path("v1/me", CurrentUserView.as_view(), name="current-user"),
     path("v1/server-info", ServerInfoView.as_view(), name="server-info"),
     path("v1/packages/search", PackageSearchView.as_view(), name="package-search"),
+    path("v1/packages/split", PackageSplitView.as_view(), name="package-split"),
+    path("v1/packages/merge", PackageMergeView.as_view(), name="package-merge"),
     path(
         "v1/packages/<path:package_name>/exists",
         PackageExistsView.as_view(),
