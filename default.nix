@@ -168,11 +168,34 @@ rec {
       }
       ln -sfn ${frontend.passthru.dependencies}/node_modules frontend/node_modules
     '';
+
+    # `shell.nix` returns this shell, so `nix-shell -A dev` looks here.
+    passthru = { inherit dev; };
   };
+
+  # Not in `shell`: it evaluates the VM test and pulls in browsers for the `webview` tests.
+  dev = pkgs.callPackage ./nix/dev-shell.nix {
+    inherit shell package django-env;
+    postgresql = tests.vm.nodes.server.services.postgresql.package;
+    root = toString ./.;
+  };
+
+  django-env =
+    let
+      server = tests.vm.nodes.server;
+    in
+    pkgs.callPackage ./nix/django-env.nix {
+      inherit (server.services.nix-security-tracker) package settings secrets;
+      postgresql = server.services.postgresql.package;
+    };
 
   tests =
     let
-      vm = pkgs.callPackage ./nix/tests { inherit module; };
+      vm = pkgs.callPackage ./nix/tests {
+        inherit module;
+        # Test against the PostgreSQL version that runs in production.
+        postgresql = production.config.services.postgresql.package;
+      };
       server = vm.nodes.server;
       cfg = server.services.nix-security-tracker;
     in
@@ -180,8 +203,8 @@ rec {
       inherit vm;
     }
     // pkgs.callPackage ./nix/tests/pytest.nix {
-      inherit (cfg) package settings secrets;
+      inherit (cfg) package;
+      inherit django-env;
       database-url = cfg.env.DATABASE_URL;
-      postgresql = server.services.postgresql.package;
     };
 }
