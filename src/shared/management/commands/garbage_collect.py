@@ -204,7 +204,7 @@ class Command(BaseCommand):
         )
         stale_evaluations = NixEvaluation.objects.filter(
             state=NixEvaluation.EvaluationState.COMPLETED,
-        ).exclude(pk__in=NixEvaluation.objects.latest_completed_per_branch())
+        ).exclude(pk__in=NixEvaluation.objects.not_superseded())
 
         _merge(
             totals,

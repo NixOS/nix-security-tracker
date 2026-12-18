@@ -5,8 +5,8 @@ from django.contrib.postgres import fields
 from django.contrib.postgres.indexes import BTreeIndex, GinIndex, OpClass
 from django.core.exceptions import ObjectDoesNotExist
 from django.db import models
-from django.db.models import F, Window
-from django.db.models.functions import RowNumber, Upper
+from django.db.models import Exists, OuterRef, Q
+from django.db.models.functions import Upper
 from django.utils.translation import gettext_lazy as _
 
 SHA1_COMMIT_REGEX = r"^[0-9a-f]{40}$"
@@ -226,27 +226,6 @@ class NixChannel(TimeStampMixin):
 
 
 class NixEvaluationQuerySet(models.QuerySet):
-    def latest_per_branch(self) -> "NixEvaluationQuerySet":
-        """
-        The most recently created evaluation of each branch.
-
-        Evaluations are created in the order their branch advances.
-        They don't necessarily finish in that order, so `updated_at` says nothing about which one is newer.
-        """
-        return self.annotate(
-            row_num=Window(
-                expression=RowNumber(),
-                partition_by=[F("on_branches__name")],
-                order_by=[F("created_at").desc(), F("pk").desc()],
-            ),
-        ).filter(row_num=1)
-
-    def latest_completed_per_branch(self) -> "NixEvaluationQuerySet":
-        return self.filter(
-            state=NixEvaluation.EvaluationState.COMPLETED,
-            on_branches__channels__state__in=NixChannel.TRACKED_STATES,
-        ).latest_per_branch()
-
     def current_per_branch(self) -> "NixEvaluationQuerySet":
         """
         The evaluation each tracked branch is at, see `NixpkgsBranch.current_evaluation`.
@@ -256,6 +235,32 @@ class NixEvaluationQuerySet(models.QuerySet):
                 channels__state__in=NixChannel.TRACKED_STATES,
                 current_evaluation__isnull=False,
             ).values("current_evaluation")
+        )
+
+    def not_superseded(self) -> "NixEvaluationQuerySet":
+        """
+        Completed evaluations that a tracked branch is at, or may still move to.
+
+        A branch moves to an evaluation some time after it completed, and only to one that was created later.
+        Until then, its newer evaluations are needed to catch up on its snapshot.
+        """
+        not_moved_past = (
+            Q(current_evaluation__isnull=True)
+            | Q(current_evaluation__created_at__lt=OuterRef("created_at"))
+            | Q(
+                current_evaluation__created_at=OuterRef("created_at"),
+                current_evaluation__pk__lte=OuterRef("pk"),
+            )
+        )
+        return self.filter(
+            Exists(
+                NixpkgsBranch.objects.filter(
+                    not_moved_past,
+                    evaluations=OuterRef("pk"),
+                    channels__state__in=NixChannel.TRACKED_STATES,
+                )
+            ),
+            state=NixEvaluation.EvaluationState.COMPLETED,
         )
 
 

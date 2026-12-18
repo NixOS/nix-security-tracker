@@ -496,6 +496,22 @@ def test_gc_preserves_unlinked_derivation_from_latest_eval(
     assert NixDerivation.objects.filter(pk=drv.pk).exists()
 
 
+def test_gc_preserves_unlinked_derivation_from_eval_the_branch_has_yet_to_move_to(
+    make_evaluation: Callable[..., NixEvaluation],
+    make_drv: Callable[..., NixDerivation],
+) -> None:
+    """
+    A branch moves to an evaluation some time after it completed, so the derivations of both are still needed.
+    """
+    drv_current = make_drv()
+    drv_pending = make_drv(evaluation=make_evaluation(move_branch=False))
+
+    call_command("garbage_collect", stdout=StringIO())
+
+    assert NixDerivation.objects.filter(pk=drv_current.pk).exists()
+    assert NixDerivation.objects.filter(pk=drv_pending.pk).exists()
+
+
 def test_gc_deletes_unlinked_derivation_from_superseded_eval_finishing_late(
     make_evaluation: Callable[..., NixEvaluation],
     make_drv: Callable[..., NixDerivation],
