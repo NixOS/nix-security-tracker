@@ -2,7 +2,7 @@ from typing import Any
 
 from django.conf import settings
 
-from shared.models import NixEvaluation, NixMaintainer
+from shared.models import NixMaintainer, NixpkgsBranch
 
 
 # Request utilities
@@ -22,9 +22,9 @@ def can_access_matching_training_data(user: Any) -> bool:
 def ismaintainer(user: Any) -> bool:
     return NixMaintainer.objects.filter(
         github_id=user.socialaccount_set.get(provider="github").uid,
-        nixderivationmeta__derivation__parent_evaluation__in=NixEvaluation.objects.latest_completed_per_branch().filter(
-            on_branches__name=settings.TRACKING_BRANCH
-        ),
+        nixderivationmeta__derivation__parent_evaluation__in=NixpkgsBranch.objects.filter(
+            name=settings.TRACKING_BRANCH
+        ).values("current_evaluation"),
     ).exists()
 
 

@@ -19,6 +19,7 @@ from rest_framework import serializers
 
 from shared import models
 from shared.evaluation import DerivationKey, derivation_as_key
+from shared.snapshot import Outcome, update_branch_snapshot
 
 # 2: Links of manually added packages, with the `MANUAL` provenance flag.
 # 3: Match count and limit renamed after too many matches, which no longer reject a proposal.
@@ -64,6 +65,22 @@ def ensure_benchmark_evaluation() -> models.NixEvaluation:
         )
         evaluation.on_branches.add(release_branch)
     return evaluation
+
+
+def snapshot_benchmark_branch() -> None:
+    """
+    Take the snapshot of the benchmark branch, which matching needs to look at the benchmark evaluation.
+
+    Imports and purges change the benchmark evaluation, while snapshots expect evaluations not to change.
+    So the snapshot is taken again from scratch, as for a branch that didn't have one yet.
+    """
+    branch = models.NixpkgsBranch.objects.filter(name=BENCHMARK_RELEASE_BRANCH).first()
+    if branch is None:
+        return
+    evaluation = ensure_benchmark_evaluation()
+    models.NixpkgsBranch.objects.filter(pk=branch.pk).update(current_evaluation=None)
+    if update_branch_snapshot(evaluation, branch).outcome != Outcome.INITIALISED:
+        raise RuntimeError(f"Failed to take a snapshot of {branch}")
 
 
 def ensure_training_organization() -> models.Organization:

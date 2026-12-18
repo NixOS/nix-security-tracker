@@ -491,6 +491,10 @@ in
           nix-security-tracker-branch-snapshots = {
             description = "Web security tracker - catch up on branch snapshots";
             wantedBy = [ "nix-security-tracker-workers.target" ];
+            before = [
+              "nix-security-tracker-worker.service"
+              "nix-security-tracker-worker-rematching.service"
+            ];
             after = [
               "network.target"
               "postgresql.service"

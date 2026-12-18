@@ -247,6 +247,17 @@ class NixEvaluationQuerySet(models.QuerySet):
             on_branches__channels__state__in=NixChannel.TRACKED_STATES,
         ).latest_per_branch()
 
+    def current_per_branch(self) -> "NixEvaluationQuerySet":
+        """
+        The evaluation each tracked branch is at, see `NixpkgsBranch.current_evaluation`.
+        """
+        return self.filter(
+            pk__in=NixpkgsBranch.objects.filter(
+                channels__state__in=NixChannel.TRACKED_STATES,
+                current_evaluation__isnull=False,
+            ).values("current_evaluation")
+        )
+
 
 class NixEvaluation(TimeStampMixin):
     """

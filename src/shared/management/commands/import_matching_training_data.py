@@ -12,7 +12,10 @@ from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
-from shared.matching_training_data import ensure_benchmark_evaluation
+from shared.matching_training_data import (
+    ensure_benchmark_evaluation,
+    snapshot_benchmark_branch,
+)
 from shared.matching_training_data import serializers as mtd
 
 
@@ -82,6 +85,7 @@ class Command(BaseCommand):
                 with transaction.atomic():
                     for raw in page_records:
                         if limit is not None and imported >= limit:
+                            snapshot_benchmark_branch()
                             self.stdout.write(
                                 self.style.SUCCESS(
                                     f"Imported {imported} record(s) (--limit reached)."
@@ -106,6 +110,7 @@ class Command(BaseCommand):
                     f"Imported {len(page_records)} record(s) from {page_path.name} "
                     f"({imported} total)"
                 )
+            snapshot_benchmark_branch()
 
         self.stdout.write(
             self.style.SUCCESS(f"Imported {imported} record(s) from {input_dir}")
