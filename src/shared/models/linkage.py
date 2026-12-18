@@ -657,7 +657,7 @@ class CVEDerivationClusterProposal(TimeStampMixin):
         """
         candidates = NixDerivation.objects.filter(
             attribute__in=package_attributes,
-            parent_evaluation__in=NixEvaluation.objects.latest_completed_per_branch(),
+            parent_evaluation__in=NixEvaluation.objects.current_per_branch(),
             metadata__isnull=False,
         )
         cluster_packages(candidates, update_packages=True, lock_timeout=0)
@@ -875,7 +875,7 @@ class CVEDerivationClusterProposal(TimeStampMixin):
         available = set(
             NixDerivation.objects.filter(
                 attribute__in=package_attributes,
-                parent_evaluation__in=NixEvaluation.objects.latest_completed_per_branch(),
+                parent_evaluation__in=NixEvaluation.objects.current_per_branch(),
                 metadata__isnull=False,
             ).values_list("attribute", flat=True)
         )

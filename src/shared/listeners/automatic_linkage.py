@@ -288,7 +288,7 @@ def produce_linkage_candidates(
             .filter(
                 q,
                 metadata__isnull=False,
-                parent_evaluation__in=NixEvaluation.objects.latest_completed_per_branch(),
+                parent_evaluation__in=NixEvaluation.objects.current_per_branch(),
             )
             .values("pk")
             for q in (name_q, cpe_q)
@@ -435,7 +435,7 @@ def refresh_suggestion_derivation_links(
             available = set(
                 NixDerivation.objects.filter(
                     attribute__in=added - linked,
-                    parent_evaluation__in=NixEvaluation.objects.latest_completed_per_branch(),
+                    parent_evaluation__in=NixEvaluation.objects.current_per_branch(),
                     metadata__isnull=False,
                 ).values_list("attribute", flat=True)
             )
