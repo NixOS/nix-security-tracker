@@ -168,11 +168,25 @@ rec {
       }
       ln -sfn ${frontend.passthru.dependencies}/node_modules frontend/node_modules
     '';
+
+    # `shell.nix` returns this shell, so `nix-shell -A dev` looks here.
+    passthru = { inherit dev; };
+  };
+
+  dev = pkgs.callPackage ./nix/dev-shell.nix {
+    inherit shell package;
+    inherit (tests.vm.nodes.server.services.nix-security-tracker) settings secrets;
+    postgresql = tests.vm.nodes.server.services.postgresql.package;
+    root = toString ./.;
   };
 
   tests =
     let
-      vm = pkgs.callPackage ./nix/tests { inherit module; };
+      vm = pkgs.callPackage ./nix/tests {
+        inherit module;
+        # Test against the PostgreSQL version that runs in production.
+        postgresql = production.config.services.postgresql.package;
+      };
       server = vm.nodes.server;
       cfg = server.services.nix-security-tracker;
     in

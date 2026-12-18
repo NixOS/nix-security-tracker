@@ -66,6 +66,12 @@ nix-build -A tests
 This runs the [application tests](../nix/tests/pytest.nix) as one derivation per Django application, and [integration tests](../nix/tests/default.nix) in a virtual machine.
 Select one with, for example, `nix-build -A tests.shared` or `nix-build -A tests.vm`.
 
+Run the tests and pre-commit checks for every commit on your branch, all at once:
+
+```console
+contrib/check-commits.sh origin/main
+```
+
 Interact with the virtual machines involved in the integration test:
 
 ```
@@ -74,6 +80,55 @@ $(nix-build -A tests.vm.driverInteractive)/bin/nixos-test-driver
 
 > [!NOTE]
 > All tests run [on each pull request](../.github/workflows/builds.yaml).
+
+## Working without the VM
+
+For a faster edit-test loop, run tests and the web server directly on your host.
+Enter the development shell with test settings and dummy credentials:
+
+```console
+nix-shell -A dev
+```
+
+Run tests from `src/`; they start their own database:
+
+```console
+cd src
+pytest --pyargs shared
+```
+
+Run linters, type checks and the tests that don't need a browser:
+
+```console
+contrib/quick-check.sh
+```
+
+Add `web` to also run the `webview` tests.
+
+The `webview` tests and the web server need a frontend build:
+
+```console
+(cd frontend && npx vite build --configLoader runner)
+```
+
+Start a local database and the web server:
+
+```console
+pg-up
+manage migrate
+manage runserver
+```
+
+Data lives in `.dev/`; stop the database with `pg-down`.
+
+Logging in with GitHub won't work with the dummy credentials.
+Instead, create a user and get a single-use login link:
+
+```console
+manage dev_login alice --security-team --committer --superuser
+```
+
+See `manage dev_login --help` for more options.
 
 ## Debugging
 

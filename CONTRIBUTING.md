@@ -24,6 +24,7 @@ From here, it follows standard Django patterns:
 - [`src/shared/`](src/shared/): [application](https://docs.djangoproject.com/en/5.2/ref/applications/) with data models and business logic
 - [`src/api`](src/api): application for the REST API
 - [`src/webview`](src/webview/): User specific models, user stories tests, and the Django view that serves the frontend.
+- [`src/feeds`](src/feeds/): Atom feeds for each package
 - [`frontend`](frontend/): the Preact powered frontend that relies on the API
 
 Service definitions are in [`nix/configuration.nix`](nix/configuration.nix).
