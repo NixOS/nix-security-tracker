@@ -2,6 +2,7 @@
   lib,
   pkgs,
   module,
+  migrated-db,
 }:
 let
   # TODO: specify project/service name globally
@@ -96,6 +97,18 @@ pkgs.testers.runNixOSTest {
           sed "s/@commit@/$(cat ${dummy-nixpkgs}/REVISION)/g" ${channels} > channels.json
           python -m http.server ${channels-port}
         '';
+      };
+      # Start from a database with all migrations applied, so the VM doesn't spend its time on them.
+      systemd.services.restore-migrated-db = {
+        requiredBy = [ "${application}-migrations.service" ];
+        before = [ "${application}-migrations.service" ];
+        requires = [ "postgresql-setup.service" ];
+        after = [ "postgresql-setup.service" ];
+        serviceConfig = {
+          Type = "oneshot";
+          User = "postgres";
+        };
+        script = "${migrated-db}/bin/restore-migrated-db ${application} ${application}";
       };
       systemd.services.setup-git-repo = {
         wantedBy = [ "multi-user.target" ];

@@ -9,6 +9,7 @@
   settings,
   secrets,
   database-url,
+  migrated-db,
 }:
 let
   python = package.pythonModule.withPackages (_: [ package ] ++ package.passthru.nativeCheckInputs);
@@ -32,6 +33,7 @@ lib.genAttrs
         # Chromium crashes without fonts
         FONTCONFIG_FILE = makeFontsConf { fontDirectories = [ dejavu_fonts ]; };
         DATABASE_URL = database-url;
+        MIGRATED_DB = migrated-db;
         PYTEST_ADDOPTS = pytest-args.${module-name} or "";
         DJANGO_SETTINGS_MODULE = "project.settings";
         DJANGO_SETTINGS = builtins.toJSON (

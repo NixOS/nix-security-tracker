@@ -1,7 +1,10 @@
+import os
 import secrets
+import subprocess
 from collections import defaultdict
 from collections.abc import Callable
 from datetime import timedelta
+from pathlib import Path
 from typing import ParamSpec
 
 import pytest
@@ -50,6 +53,9 @@ from webview.models import SuggestionNotification as Notification
 
 postgresql_proc = factories.postgresql_proc()
 
+# A database with all migrations applied, made by `nix/migrated-db`.
+MIGRATED_DB = os.environ.get("MIGRATED_DB")
+
 
 @pytest.fixture(scope="session")
 def django_db_modify_db_settings(postgresql_proc: PostgreSQLExecutor) -> None:
@@ -59,6 +65,29 @@ def django_db_modify_db_settings(postgresql_proc: PostgreSQLExecutor) -> None:
         USER=postgresql_proc.user,
         PASSWORD=postgresql_proc.password or "",
     )
+    if MIGRATED_DB:
+        # Start from a database with all migrations applied, so `migrate` only applies what it misses.
+        test_settings = settings.DATABASES["default"].setdefault("TEST", {})
+        test_settings["NAME"] = "test"
+        env = os.environ | {
+            "PGHOST": postgresql_proc.host,
+            "PGPORT": str(postgresql_proc.port),
+            "PGUSER": postgresql_proc.user,
+            "PGPASSWORD": postgresql_proc.password or "",
+        }
+        createdb = Path(postgresql_proc.executable).parent / "createdb"
+        subprocess.run([createdb, test_settings["NAME"]], check=True, env=env)
+        subprocess.run(
+            [Path(MIGRATED_DB) / "bin/restore-migrated-db", test_settings["NAME"]],
+            check=True,
+            env=env,
+        )
+
+
+@pytest.fixture(scope="session")
+def django_db_keepdb(request: pytest.FixtureRequest) -> bool:
+    # Keep the database restored from the dump, instead of creating a new one.
+    return bool(MIGRATED_DB or request.config.getvalue("reuse_db"))
 
 
 @pytest.fixture
