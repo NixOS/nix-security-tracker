@@ -75,3 +75,26 @@ class PackageSearchResponseSerializer(serializers.Serializer):
                 ],
             }
         )
+
+
+class PackageSplitSerializer(serializers.Serializer):
+    package_id = serializers.IntegerField()
+    attrpaths = serializers.ListField(
+        child=serializers.CharField(max_length=255), allow_empty=False
+    )
+
+
+class PackageMergeSerializer(serializers.Serializer):
+    source_package_id = serializers.IntegerField()
+    target_package_id = serializers.IntegerField()
+
+
+class PackageSerializer(serializers.ModelSerializer):
+    attrpaths = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Package
+        fields = ["id", "name", "homepage", "description", "attrpaths"]
+
+    def get_attrpaths(self, package: Package) -> list[str]:
+        return sorted(package.attrpaths.values_list("attrpath", flat=True))

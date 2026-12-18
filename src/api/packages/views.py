@@ -1,21 +1,31 @@
 from typing import Any
 
-from drf_spectacular.utils import OpenApiParameter, extend_schema
-from rest_framework.permissions import AllowAny
+from django.shortcuts import get_object_or_404
+from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
+from rest_framework import status
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from api.packages.serializers import (
     PackageExistsSerializer,
+    PackageMergeSerializer,
     PackageSearchQuerySerializer,
     PackageSearchResponseSerializer,
+    PackageSerializer,
+    PackageSplitSerializer,
 )
+from api.suggestions.views import CanEditSuggestion
 from api.throttling import SearchRateThrottle
 from shared.models.nix_evaluation import NixDerivation
+from shared.models.package import Package
 from shared.package_clustering import (
+    PackageCorrectionConflictError,
     fuzzy_search_packages,
+    merge_packages,
     prefix_search_packages,
+    split_package,
 )
 
 
@@ -70,3 +80,68 @@ class PackageSearchView(APIView):
             prefix_matches, fuzzy_matches, limit
         )
         return Response(serializer.data)
+
+
+def _conflict(error: PackageCorrectionConflictError) -> Response:
+    return Response({"detail": str(error)}, status=status.HTTP_409_CONFLICT)
+
+
+_CORRECTION_ERRORS = {
+    400: OpenApiResponse(description="Invalid input"),
+    404: OpenApiResponse(description="Package not found"),
+    409: OpenApiResponse(
+        description="A concurrent clustering or garbage collection job holds or changed the packages"
+    ),
+}
+
+
+class PackageSplitView(APIView):
+    """Split attributes off a package into a new package."""
+
+    permission_classes = [IsAuthenticated, CanEditSuggestion]
+
+    @extend_schema(
+        operation_id="splitPackage",
+        description="Move some attributes of a package, with their derivations, to a new package.",
+        request=PackageSplitSerializer,
+        responses={201: PackageSerializer, **_CORRECTION_ERRORS},
+    )
+    def post(self, request: Request) -> Response:
+        params = PackageSplitSerializer(data=request.data)
+        params.is_valid(raise_exception=True)
+        validated: dict[str, Any] = params.validated_data  # type: ignore[assignment]
+        package = get_object_or_404(Package, pk=validated["package_id"])
+        try:
+            new = split_package(package, validated["attrpaths"])
+        except PackageCorrectionConflictError as error:
+            return _conflict(error)
+        except Package.DoesNotExist as error:
+            return Response({"detail": str(error)}, status=status.HTTP_404_NOT_FOUND)
+        return Response(PackageSerializer(new).data, status=status.HTTP_201_CREATED)
+
+
+class PackageMergeView(APIView):
+    """Merge one package into another."""
+
+    permission_classes = [IsAuthenticated, CanEditSuggestion]
+
+    @extend_schema(
+        operation_id="mergePackages",
+        description="Move all attributes and derivations of the source package to the target package, and delete the source.",
+        request=PackageMergeSerializer,
+        responses={200: PackageSerializer, **_CORRECTION_ERRORS},
+    )
+    def post(self, request: Request) -> Response:
+        params = PackageMergeSerializer(data=request.data)
+        params.is_valid(raise_exception=True)
+        validated: dict[str, Any] = params.validated_data  # type: ignore[assignment]
+        target = get_object_or_404(Package, pk=validated["target_package_id"])
+        source = get_object_or_404(Package, pk=validated["source_package_id"])
+        try:
+            merged = merge_packages(target, source)
+        except PackageCorrectionConflictError as error:
+            return _conflict(error)
+        except Package.DoesNotExist as error:
+            # Deleted concurrently, after the lookup above.
+            return Response({"detail": str(error)}, status=status.HTTP_404_NOT_FOUND)
+        return Response(PackageSerializer(merged).data)
