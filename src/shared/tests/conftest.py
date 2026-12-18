@@ -378,14 +378,12 @@ def package(
 @pytest.fixture
 def make_suggestion(
     cve: Container,
-    drv: NixDerivation,
+    request: pytest.FixtureRequest,
 ) -> Callable[..., CVEDerivationClusterProposal]:
     def wrapped(
         # FIXME(@fricklerhandwerk): This should be a whole CVE
         container: Container = cve,
-        drvs: dict[NixDerivation, ProvenanceFlags] = {
-            drv: ProvenanceFlags.PACKAGE_NAME_MATCH
-        },
+        drvs: dict[NixDerivation, ProvenanceFlags] | None = None,
         status: CVEDerivationClusterProposal.Status = CVEDerivationClusterProposal.Status.PENDING,
         comment: str | None = None,
         rejection_reason: CVEDerivationClusterProposal.RejectionReason | None = None,
@@ -396,6 +394,10 @@ def make_suggestion(
         too_many_matches_count: int | None = None,
         too_many_matches_limit: int | None = None,
     ) -> CVEDerivationClusterProposal:
+        if drvs is None:
+            # Only create the default derivation when it's used.
+            # Otherwise it can end up as a second derivation of an attribute the test makes itself, which no evaluation has.
+            drvs = {request.getfixturevalue("drv"): ProvenanceFlags.PACKAGE_NAME_MATCH}
         suggestion = CVEDerivationClusterProposal.objects.create(
             status=status,
             rejection_reason=rejection_reason,

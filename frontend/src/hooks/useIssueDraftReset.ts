@@ -3,6 +3,7 @@ import { getListSuggestionsQueryKey, useResetIssueDraft } from "@/api/generated/
 import { getApiErrorMessage } from "@/utils/apiError";
 import {
   clearCachedIssueDraftLists,
+  invalidateSharedState,
   patchCachedSuggestionsMatching,
 } from "@/utils/suggestionCache";
 import { toaster } from "@/utils/toaster";
@@ -28,6 +29,7 @@ export function useIssueDraftResetMutation() {
           description: getApiErrorMessage(err),
         });
       },
+      onSettled: () => invalidateSharedState(queryClient),
     },
   });
 }

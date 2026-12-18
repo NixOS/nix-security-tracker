@@ -63,6 +63,7 @@ def test_shared_state_of_an_empty_selection(
 ) -> None:
     assert shared_state(anonymous_client) == {
         "status": None,
+        "editable": True,
         "in_issue_draft": None,
         "comment": None,
         "packages": {},
@@ -115,6 +116,18 @@ def test_shared_status_of_a_mixed_selection(
     make_cached_suggestion()
     make_cached_suggestion(status=CVEDerivationClusterProposal.Status.ACCEPTED)
     assert shared_state(anonymous_client)["status"] is None
+
+
+def test_selection_is_editable_unless_it_holds_a_frozen_suggestion(
+    make_cached_suggestion: Callable[..., CVEDerivationClusterProposal],
+    frozen: dict,
+    anonymous_client: APIClient,
+) -> None:
+    make_cached_suggestion()
+    make_cached_suggestion(status=CVEDerivationClusterProposal.Status.ACCEPTED)
+    assert shared_state(anonymous_client)["editable"] is True
+    make_cached_suggestion(**frozen)
+    assert shared_state(anonymous_client)["editable"] is False
 
 
 def test_shared_issue_draft_membership(

@@ -11,7 +11,7 @@ let
 
     virtualisation = {
       memorySize = 2048;
-      cores = 2;
+      cores = 4;
       diskSize = 4096;
     };
   };

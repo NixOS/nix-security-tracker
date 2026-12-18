@@ -59,6 +59,10 @@ STATUS_TRANSITIONS: list[tuple[str, str]] = [
 ]
 
 
+# NOTE(@florentc): Dismissed and published suggestions are frozen: their references, packages and maintainers no longer change.
+EDITABLE_STATUSES = {SuggestionStatus.PENDING, SuggestionStatus.ACCEPTED}
+
+
 class BulkValidationError(Exception):
     """
     Raised when a bulk operation cannot be applied to every selected suggestion.
@@ -81,6 +85,8 @@ class SharedState:
     """What a selection of suggestions has in common (see :meth:`shared_state`)."""
 
     status: str | None
+    # Whether every selected suggestion accepts changes to its references, packages and maintainers.
+    editable: bool
     in_issue_draft: bool | None
     # Empty string when every suggestion holds no comment, None when they differ.
     comment: str | None
@@ -434,6 +440,7 @@ class CVEDerivationClusterProposalQuerySet(models.QuerySet):
 
         return SharedState(
             status=next(iter(statuses)) if len(statuses) == 1 else None,
+            editable=statuses <= EDITABLE_STATUSES,
             in_issue_draft=next(iter(drafts)) if len(drafts) == 1 else None,
             comment=next(iter(comments)) if len(comments) == 1 else None,
             packages=shared_packages,
@@ -582,12 +589,27 @@ class CVEDerivationClusterProposal(TimeStampMixin):
     def too_many_matches(self) -> bool:
         return self.too_many_matches_count is not None
 
-    @property
-    def is_frozen(self) -> bool:
-        return self.status not in [
-            CVEDerivationClusterProposal.Status.PENDING,
-            CVEDerivationClusterProposal.Status.ACCEPTED,
-        ]
+    def check_not_frozen(self) -> None:
+        """
+        Raise if this suggestion no longer accepts changes to its references, packages and maintainers.
+
+        Locks the suggestion until the end of the transaction, so that its status cannot change before the edit is committed.
+        """
+        self.status = (
+            CVEDerivationClusterProposal.objects.select_for_update()
+            .values_list("status", flat=True)
+            .get(pk=self.pk)
+        )
+        self._raise_if_frozen()
+
+    def _raise_if_frozen(self) -> None:
+        """
+        Raise if the status last read for this suggestion no longer accepts changes.
+        """
+        if self.status not in EDITABLE_STATUSES:
+            raise ValidationError(
+                {"status": f"Suggestions in status '{self.status}' cannot be edited"}
+            )
 
     def affected_version_constraints(self) -> models.QuerySet[Version]:
         """
@@ -714,6 +736,7 @@ class CVEDerivationClusterProposal(TimeStampMixin):
         """
         Raise unless all these packages can be ignored on this suggestion.
         """
+        self.check_not_frozen()
         packages = self.cached.payload["packages"]
         overlay_types = dict(
             self.package_overlays.filter(
@@ -783,6 +806,7 @@ class CVEDerivationClusterProposal(TimeStampMixin):
         """
         Raise unless all these packages can be restored on this suggestion.
         """
+        self.check_not_frozen()
         ignored = set(
             self.package_overlays.filter(
                 package_attribute__in=package_attributes,
@@ -813,6 +837,7 @@ class CVEDerivationClusterProposal(TimeStampMixin):
         """
         Raise unless all these packages can be manually added to this suggestion.
         """
+        self.check_not_frozen()
         packages = self.cached.payload["packages"]
         errors = []
         # Like the matcher, which leaves them out.
@@ -901,6 +926,7 @@ class CVEDerivationClusterProposal(TimeStampMixin):
         """
         Raise unless all these packages can be removed from this suggestion.
         """
+        self.check_not_frozen()
         added = set(
             self.package_overlays.filter(
                 package_attribute__in=package_attributes,
@@ -1025,6 +1051,7 @@ class CVEDerivationClusterProposal(TimeStampMixin):
         """
         Raise unless this URL reference can be ignored on this suggestion.
         """
+        self.check_not_frozen()
         if reference_url not in self.cached.payload["url_references"]:
             raise ValidationError(
                 {"reference_url": "Reference not found in the suggestion"}
@@ -1060,6 +1087,7 @@ class CVEDerivationClusterProposal(TimeStampMixin):
         """
         Raise unless this URL reference can be restored on this suggestion.
         """
+        self.check_not_frozen()
         self._cached_entry(
             "url_references",
             reference_url,
@@ -1097,6 +1125,7 @@ class CVEDerivationClusterProposal(TimeStampMixin):
         """
         Raise unless this maintainer can be ignored on this suggestion.
         """
+        self.check_not_frozen()
         if self._original_maintainer(github_id) is None:
             raise ValidationError(
                 {"github_id": "Maintainer not found in original maintainers"}
@@ -1132,6 +1161,7 @@ class CVEDerivationClusterProposal(TimeStampMixin):
         """
         Raise unless this maintainer can be restored on this suggestion.
         """
+        self.check_not_frozen()
         self._cached_entry(
             "maintainers",
             github_id,
@@ -1171,6 +1201,9 @@ class CVEDerivationClusterProposal(TimeStampMixin):
         # FIXME(@fricklerhandwerk): Extract applicaton-specific GitHub-related logic into separate module.
         from shared.github import fetch_user_info
 
+        # NOTE(@florentc): Spares a GitHub request for a suggestion already known to be frozen.
+        # The check that counts runs under the lock below.
+        self._raise_if_frozen()
         if self._is_original_maintainer(github_handle):
             raise ValidationError({"github_handle": "Already a maintainer"})
 
@@ -1191,6 +1224,7 @@ class CVEDerivationClusterProposal(TimeStampMixin):
             )
 
         with transaction.atomic():
+            self.check_not_frozen()
             # The handle may have resolved to an original maintainer known under another handle.
             if self._original_maintainer(maintainer.github_id) is not None:
                 raise ValidationError({"github_handle": "Already a maintainer"})
@@ -1215,6 +1249,7 @@ class CVEDerivationClusterProposal(TimeStampMixin):
     def delete_maintainer(self, github_id: int) -> None:
         """Delete a maintainer that was manually added."""
         with transaction.atomic():
+            self.check_not_frozen()
             self._cached_entry(
                 "maintainers",
                 github_id,

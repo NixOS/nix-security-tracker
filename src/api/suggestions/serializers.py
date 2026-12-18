@@ -448,6 +448,9 @@ class SuggestionSharedStateSerializer(serializers.Serializer):
         allow_null=True,
         help_text="The status shared by the whole selection, null when they differ.",
     )
+    editable = serializers.BooleanField(
+        help_text="Whether every selected suggestion accepts changes to its references, packages and maintainers, which dismissed and published suggestions do not.",
+    )
     in_issue_draft = serializers.BooleanField(
         allow_null=True,
         help_text="Whether the whole selection is in the issue draft, or out of it, null when it is mixed.",

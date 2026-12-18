@@ -47,6 +47,7 @@
   pytest-postgresql,
   pytest-mock,
   pytest-socket,
+  pytest-xdist,
   responses,
   zstd,
 }:
@@ -104,6 +105,7 @@ buildPythonPackage (finalAttrs: {
     pytest-postgresql
     pytest-mock
     pytest-socket
+    pytest-xdist
     responses
     zstd
   ];
