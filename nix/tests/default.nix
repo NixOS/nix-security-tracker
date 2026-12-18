@@ -2,6 +2,7 @@
   lib,
   pkgs,
   module,
+  postgresql,
 }:
 let
   # TODO: specify project/service name globally
@@ -51,6 +52,8 @@ pkgs.testers.runNixOSTest {
     in
     {
       imports = [ module ];
+
+      services.postgresql.package = postgresql;
 
       services.${application} = {
         enable = true;
