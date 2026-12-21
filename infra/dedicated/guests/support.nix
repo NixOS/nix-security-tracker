@@ -64,6 +64,7 @@ in
           )
           (job "victoriametrics" (self "127.0.0.1:8428"))
           (job "victorialogs" (self "127.0.0.1:9428"))
+          (job "vlagent" (self "127.0.0.1:9429"))
         ];
       };
     };
