@@ -94,7 +94,7 @@ rec {
     };
     staging = {
       id = 11;
-      enable = false;
+      enable = true;
       hostName = "sectracker-staging";
       cpus = 4;
       memory = "16G";
