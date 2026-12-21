@@ -1,26 +1,9 @@
-{ lib, guest, ... }:
-let
-  pgdata = lib.findFirst (d: d.serial == "pgdata") null guest.disks;
-in
-{
+_: {
   imports = [
     ../../roles/production.nix
     ./guest.nix
     ./tracker.nix
   ];
-
-  # Separate disk for the database, so it can be snapshotted and grown on its own.
-  # Keeps WAL and data together, so a snapshot of it is crash-consistent.
-  disko.devices.disk.${pgdata.name} = {
-    type = "disk";
-    device = "/dev/disk/by-id/virtio-pgdata";
-    content = {
-      type = "filesystem";
-      format = "ext4";
-      mountpoint = "/var/lib/postgresql";
-      mountOptions = [ "noatime" ];
-    };
-  };
 
   # PGTune for 8 cores and 24G, minus the ~12G that two evaluations take.
   services.postgresql.settings = {
