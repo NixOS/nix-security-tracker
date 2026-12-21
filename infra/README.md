@@ -39,8 +39,7 @@ Guest names, addresses, sizes and disks are all in [`dedicated/topology.nix`](./
 - Guests: ordinary NixOS machines, boot from their own disk (zfs volume on the host).
   - support: runs victoriametrics, victorialogs, grafana.
     Grafana on the support guest only listens locally: `ssh -L 3000:localhost:3000 -p 2212 root@65.21.200.158`.
-  - staging
-  - production: separate volume for postgres data that can be snapshotted on the host.
+  - staging, production: separate volume for postgres data that can be snapshotted on the host.
 
 All machines can be built with `nix-build -A systems.dedicated-<host|production|staging|support>` from ../default.nix and deployed with `infra/deploy.sh` from the repository root.
 

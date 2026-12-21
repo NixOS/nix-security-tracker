@@ -1,6 +1,5 @@
 # Single source of truth for the dedicated host and its guests.
-# Plain data, passed to the host and guest configurations as the `topology` module argument (see
-# ../../default.nix).
+# Passed around as the `topology` module argument
 let
   bridge = "br-vm";
   ipv4Prefix = "10.42.0";
@@ -98,14 +97,18 @@ rec {
       enable = false;
       hostName = "sectracker-staging";
       cpus = 4;
-      # Postgres is tuned for 16G and two evaluations take ~12G at peak.
       memory = "16G";
       domains = [ "tracker-staging.security.nixos.org" ];
       disks = [
         {
           serial = "root";
           zvol = "sectracker-staging";
-          size = "120G";
+          size = "60G";
+        }
+        {
+          serial = "pgdata";
+          zvol = "sectracker-staging-pgdata";
+          size = "40G";
         }
       ];
     };
