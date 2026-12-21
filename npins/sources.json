@@ -62,9 +62,9 @@
       },
       "branch": "main",
       "submodules": false,
-      "revision": "5843dd6a7ad6ba8563a359bbbb42201889e3d0ce",
-      "url": "https://github.com/nixos/infra/archive/5843dd6a7ad6ba8563a359bbbb42201889e3d0ce.tar.gz",
-      "hash": "sha256-rRRmuO+cCyImZphM0B5ksnvewFwBxmI1V05ukapbYV4="
+      "revision": "4c90eb38ab96b96eaf34e52d9d901db9fc2c1f52",
+      "url": "https://github.com/nixos/infra/archive/4c90eb38ab96b96eaf34e52d9d901db9fc2c1f52.tar.gz",
+      "hash": "sha256-x9D5cDhRei3KLqNOnozxKxbUgNZjiqdploRaYzahJzc="
     },
     "nixos-logo": {
       "type": "Url",
@@ -82,8 +82,8 @@
       "type": "Channel",
       "name": "nixos-unstable",
       "artifact": "nixexprs.tar.xz",
-      "url": "https://releases.nixos.org/nixos/unstable/nixos-27.05pre1143173.0e38b80e8995/nixexprs.tar.xz",
-      "hash": "sha256-Tc0WyYoS6/KxHqm+f/ooxVXN+gkCKskTbI52wMeiFdI="
+      "url": "https://releases.nixos.org/nixos/unstable/nixos-27.05pre1143916.23bf3288d87f/nixexprs.tar.xz",
+      "hash": "sha256-vaHcLEvJYSWZxA8JACbMyoInlrige/XJbC8mJBsitds="
     },
     "pre-commit-hooks": {
       "type": "Git",
