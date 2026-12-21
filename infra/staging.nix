@@ -1,8 +1,36 @@
-# Hetzner Cloud VM.
-_: {
+# Hetzner Cloud VM, retired: staging runs on the dedicated host now (./dedicated/guests/staging.nix).
+# Until DNS points at the host, this relays traffic there unchanged: TLS by SNI to the host's
+# ingress, HTTP (ACME challenges, redirects) by Host header. The old state stays on disk, untouched.
+_:
+let
+  inherit (import ./dedicated/topology.nix) host;
+in
+{
   imports = [
-    ./roles/staging.nix
+    ./common.nix
     ./hetzner-cloud.nix
+  ];
+
+  networking.hostName = "sectracker-staging";
+
+  services.nginx = {
+    enable = true;
+    recommendedProxySettings = true;
+    streamConfig = ''
+      server {
+        listen 443;
+        listen [::]:443;
+        proxy_pass ${host.ipv4}:443;
+      }
+    '';
+    virtualHosts."_" = {
+      default = true;
+      locations."/".proxyPass = "http://${host.ipv4}";
+    };
+  };
+  networking.firewall.allowedTCPPorts = [
+    80
+    443
   ];
 
   fileSystems."/" = {
@@ -20,4 +48,6 @@ _: {
       "2a01:4f8:1c1b:b87b::1/64"
     ];
   };
+
+  system.stateVersion = "24.05";
 }
