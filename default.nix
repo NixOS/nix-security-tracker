@@ -172,15 +172,20 @@ rec {
 
   tests =
     let
-      vm = pkgs.callPackage ./nix/tests { inherit module; };
+      vm = pkgs.callPackage ./nix/tests { inherit module migrated-db; };
       server = vm.nodes.server;
       cfg = server.services.nix-security-tracker;
+      migrated-db = pkgs.callPackage ./nix/migrated-db {
+        inherit (cfg) package;
+        postgresql = server.services.postgresql.package;
+      };
     in
     {
       inherit vm;
     }
     // pkgs.callPackage ./nix/tests/pytest.nix {
       inherit (cfg) package settings secrets;
+      inherit migrated-db;
       database-url = cfg.env.DATABASE_URL;
       postgresql = server.services.postgresql.package;
     };
