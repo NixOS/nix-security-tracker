@@ -3,11 +3,11 @@
 { config, topology, ... }:
 let
   nodeExporter = config.services.prometheus.exporters.node;
-  vlagentListen = "127.0.0.1:9429";
-  vmagentListen = "127.0.0.1:8429";
   instance = config.networking.hostName;
 in
 {
+  imports = [ ./log-shipping.nix ];
+
   services = {
     # The default collectors include zfs (ARC, pool state) and hwmon.
     prometheus.exporters.node = {
@@ -20,7 +20,7 @@ in
       enable = true;
       remoteWrite.url = topology.monitoring.metricsWrite;
       extraArgs = [
-        "-httpListenAddr=${vmagentListen}"
+        "-httpListenAddr=127.0.0.1:8429"
         "-remoteWrite.maxDiskUsagePerURL=1GB"
       ];
       prometheusConfig = {
@@ -46,28 +46,14 @@ in
               }
               {
                 job = "vmagent";
-                target = vmagentListen;
+                target = "127.0.0.1:8429";
               }
               {
                 job = "vlagent";
-                target = vlagentListen;
+                target = "127.0.0.1:9429";
               }
             ];
       };
-    };
-
-    vlagent = {
-      enable = true;
-      remoteWrite = {
-        url = "${topology.monitoring.logsInsert}/internal/insert";
-        maxDiskUsagePerUrl = "1GB";
-      };
-      extraArgs = [ "-httpListenAddr=${vlagentListen}" ];
-    };
-
-    journald.upload = {
-      enable = true;
-      settings.Upload.URL = "http://${vlagentListen}/insert/journald";
     };
   };
 }

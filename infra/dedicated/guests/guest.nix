@@ -17,6 +17,7 @@ in
   imports = [
     "${sources.disko}/module.nix"
     ../../common.nix
+    ../log-shipping.nix
   ];
 
   nixpkgs.hostPlatform = "x86_64-linux";
@@ -96,11 +97,6 @@ in
     # Freed blocks keep counting towards the zvol's referenced size (which is what a snapshot of it
     # needs in free pool space) until the guest discards them.
     fstrim.enable = true;
-
-    journald.upload = {
-      enable = true;
-      settings.Upload.URL = "${topology.monitoring.logsInsert}/insert/journald";
-    };
   };
 
   system.stateVersion = lib.mkDefault "26.05";
