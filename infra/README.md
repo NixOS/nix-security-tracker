@@ -9,14 +9,6 @@ The infrastructure currently resides in [Hetzner Cloud](https://www.hetzner.com/
 To request access to the project on Hetzner Cloud, contact the [NixOS infrastructure team](https://nixos.org/community/teams/infrastructure/).
 Besides the infrastructure team, @erethon also has access, but can't add users to the project.
 
-## Terraform/OpenTofu
-
-OpenTofu is used to spin up the VM infrastructure.
-Its state is stored in Hetzner's Object Storage service.
-
-Running `nix-shell` in this directory will drop you in a shell with OpenTofu available.
-To quickly get information on the committed state run `tofu show`.
-For more instructions on how to use OpenTofu refer to the [upstream documentation](https://opentofu.org/docs/).
 
 ## NixOS hosts
 
