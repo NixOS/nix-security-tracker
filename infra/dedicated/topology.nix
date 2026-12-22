@@ -54,7 +54,7 @@ rec {
     interface = "enp8s0";
     ipv4 = "65.21.200.158";
     ipv6 = "2a01:4f9:3b:220e::2";
-    # The host's own SSH over IPv4, since port 22 goes to production. IPv6 port 22 stays the host's.
+    # The host's own SSH, over IPv4 and IPv6. Nothing listens on port 22.
     sshPort = 2200;
   };
 
