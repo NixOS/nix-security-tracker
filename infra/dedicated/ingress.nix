@@ -5,7 +5,7 @@
 # IPv6 doesn't go through here: AAAA records point at the guests directly.
 { lib, topology, ... }:
 let
-  inherit (topology) host;
+  inherit (topology) host stagingRelay;
   inherit (topology.ingress) proxyProtocolPort;
 
   routes = lib.concatMap (guest: map (domain: { inherit domain guest; }) guest.domains) (
@@ -31,6 +31,16 @@ in
         proxy_pass $guest_tls;
         proxy_protocol on;
       }
+
+      # Same, for the staging relay. Only its address gets through the firewall (below), and only
+      # its PROXY header is trusted.
+      server {
+        listen ${host.ipv4}:${toString stagingRelay.port} proxy_protocol;
+        set_real_ip_from ${stagingRelay.ipv4};
+        ssl_preread on;
+        proxy_pass $guest_tls;
+        proxy_protocol on;
+      }
     '';
 
     virtualHosts = {
@@ -51,4 +61,8 @@ in
     80
     443
   ];
+  # The relay connects over IPv4 only.
+  networking.firewall.extraCommands = ''
+    iptables -A nixos-fw -p tcp -s ${stagingRelay.ipv4} -d ${host.ipv4} --dport ${toString stagingRelay.port} -j nixos-fw-accept
+  '';
 }

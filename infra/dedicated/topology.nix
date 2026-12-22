@@ -131,6 +131,13 @@ rec {
   # The host relays IPv4 TLS here, prefixed with a PROXY protocol header.
   ingress.proxyProtocolPort = 8443;
 
+  # The retired staging VM (../staging.nix) relays TLS to this port on the host until DNS moves,
+  # also with a PROXY protocol header, so the real client address survives both hops.
+  stagingRelay = {
+    ipv4 = "188.245.41.195";
+    port = 8444;
+  };
+
   monitoring = {
     metricsWrite = "http://${guests.support.ipv4}:8428/api/v1/write";
     logsInsert = "http://${guests.support.ipv4}:9428";

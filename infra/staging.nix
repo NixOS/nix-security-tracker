@@ -1,9 +1,10 @@
 # Hetzner Cloud VM, retired: staging runs on the dedicated host now (./dedicated/guests/staging.nix).
-# Until DNS points at the host, this relays traffic there unchanged: TLS by SNI to the host's
-# ingress, HTTP (ACME challenges, redirects) by Host header. The old state stays on disk, untouched.
+# Until DNS points at the host, this relays traffic there: TLS to the host's ingress, with PROXY
+# protocol to keep the client address, and HTTP (ACME challenges, redirects) by Host header.
+# The old state stays on disk, untouched.
 _:
 let
-  inherit (import ./dedicated/topology.nix) host;
+  inherit (import ./dedicated/topology.nix) host stagingRelay;
 in
 {
   imports = [
@@ -20,7 +21,8 @@ in
       server {
         listen 443;
         listen [::]:443;
-        proxy_pass ${host.ipv4}:443;
+        proxy_pass ${host.ipv4}:${toString stagingRelay.port};
+        proxy_protocol on;
       }
     '';
     virtualHosts."_" = {
