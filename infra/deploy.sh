@@ -19,7 +19,7 @@ case "$TARGET" in
   support)
     ATTR=dedicated-support HOST=65.21.200.158 PORT=2212 ;;
   *)
-    echo "usage: deploy [switch|test|boot|dry-activate|build] [staging|production|host|support|hetzner-staging]" >&2
+    echo "usage: deploy [switch|test|boot|dry-activate|build] [staging|production|host|support]" >&2
     exit 1 ;;
 esac
 export NIX_SSHOPTS="-p $PORT ${NIX_SSHOPTS:-}"
