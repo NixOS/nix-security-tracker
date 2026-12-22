@@ -4,9 +4,10 @@ from dataclasses import dataclass
 from itertools import groupby
 
 import pglock
+import pgpubsub
 from django.conf import settings
 from django.contrib.postgres.search import TrigramWordSimilarity
-from django.db import transaction
+from django.db import DatabaseError, transaction
 from django.db.models import (
     Case,
     Exists,
@@ -20,13 +21,19 @@ from django.db.models import (
     When,
 )
 from django.db.models.functions import Greatest, Length
+from rest_framework.exceptions import ValidationError
 
 from shared.models.nix_evaluation import (
     NixDerivation,
     NixDerivationMeta,
     parse_drv_name,
 )
-from shared.models.package import Package, PackageAttrpath, PackageDerivation
+from shared.models.package import (
+    Package,
+    PackageAttrpath,
+    PackageAttrpathQuerySet,
+    PackageDerivation,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -269,7 +276,12 @@ def _cluster_batch(
 
         # Applied before the transaction commits, so the next batch matches on the updated values.
         if to_update:
-            packages = list(Package.objects.filter(pk__in=to_update).only("pk", "name"))
+            # Packages corrected by users keep their name, homepage and description.
+            packages = list(
+                Package.objects.filter(pk__in=to_update, user_edited=False).only(
+                    "pk", "name"
+                )
+            )
             for pkg in packages:
                 # Take shortest name, break ties lexicographically
                 first = min(to_update[pkg.pk], key=lambda p: (len(p.name), p.name))
@@ -393,3 +405,210 @@ def fuzzy_search_packages(query: str, limit: int) -> list[Package]:
             )
         )[:limit]
     )
+
+
+# Manual corrections of package clustering: splitting attributes off a package, and merging packages.
+class PackageCorrectionConflictError(Exception):
+    """
+    A concurrent job, such as clustering or garbage collection, holds or changed the packages involved.
+    """
+
+
+def split_package(package: Package, attrpaths: list[str]) -> Package:
+    """
+    Move these attributes of a package, with their derivations, to a new package.
+    """
+    attrpaths = sorted(set(attrpaths))
+    with transaction.atomic():
+        _lock_clustering()
+        package = _lock_packages([package.pk])[package.pk]
+        package_attrpaths_to_split = _lock_attrpaths(package, attrpaths)
+
+        remaining_attrpaths_on_current_package = PackageAttrpath.objects.filter(
+            package=package
+        ).exclude(attrpath__in=attrpaths)
+        if not attrpaths or not remaining_attrpaths_on_current_package.exists():
+            raise ValidationError(
+                {
+                    "attrpaths": "Split off some of the package's attributes, but not all of them."
+                }
+            )
+        if stale := sorted(
+            package_attrpaths_to_split.stale().values_list("attrpath", flat=True)
+        ):
+            # Garbage collection would prune these right away.
+            raise ValidationError(
+                {
+                    "attrpaths": "These attributes have no derivations: "
+                    + ", ".join(stale)
+                }
+            )
+
+        package_drvs_to_move = PackageDerivation.objects.filter(
+            package=package, derivation__attribute__in=attrpaths
+        )
+        # Name the new package after the shortest pname, ties broken lexicographically, as clustering does,
+        # and take the homepage and description of the derivation with that pname.
+        pname, homepage, description = min(
+            (
+                (parse_drv_name(name)[0], homepage, description)
+                for name, homepage, description in package_drvs_to_move.values_list(
+                    "derivation__name",
+                    "derivation__metadata__homepage",
+                    "derivation__metadata__description",
+                )
+            ),
+            key=lambda drv: (len(drv[0]), drv[0]),
+        )
+        new = Package.objects.create(
+            name=pname,
+            homepage=homepage,
+            description=description,
+            user_edited=True,
+        )
+        derivation_ids = list(
+            package_drvs_to_move.values_list("derivation_id", flat=True)
+        )
+        # update the PackageAttrpath to the new package
+        package_attrpaths_to_split.update(package=new)
+        # update the PackageDerivation to the new package
+        package_drvs_to_move.update(package=new)
+        # then we regenerate the maintainer of the old package and the new package
+        # Both packages always get their maintainers replaced: a package left without derivations on the
+        # tracking branch gets an empty set, so it doesn't keep maintainers that moved with the split attributes.
+        maintainer_sources: dict[int, set[int]] = {package.pk: set(), new.pk: set()}
+        for package_id, metadata_id in NixDerivation.objects.filter(
+            package_link__package_id__in=[package.pk, new.pk],
+            parent_evaluation__on_branches__name=settings.TRACKING_BRANCH,
+            metadata__isnull=False,
+        ).values_list("package_link__package_id", "metadata_id"):
+            maintainer_sources[package_id].add(metadata_id)
+        set_package_maintainers(maintainer_sources)
+
+        _refresh_suggestions_on_commit(derivation_ids)
+        return new
+
+
+def merge_packages(target_package: Package, source_package: Package) -> Package:
+    """
+    Move all attributes, derivations and maintainers of the source package to the target package, and delete the source.
+
+    The target takes the shorter of the two names, with the homepage and description of the package it came from.
+    """
+    if target_package.pk == source_package.pk:
+        raise ValidationError(
+            {"source_package_id": "Can't merge a package into itself."}
+        )
+    with transaction.atomic():
+        _lock_clustering()
+        locked = _lock_packages([target_package.pk, source_package.pk])
+        target_package, source_package = (
+            locked[target_package.pk],
+            locked[source_package.pk],
+        )
+        source_package_attrpaths = PackageAttrpath.objects.filter(
+            package=source_package
+        )
+        _lock_attrpaths(
+            source_package,
+            list(source_package_attrpaths.values_list("attrpath", flat=True)),
+        )
+
+        source_package_derivations = PackageDerivation.objects.filter(
+            package=source_package
+        )
+        # The target's suggestions too: their cache holds the target's name, homepage and description, which may change.
+        affected_derivation_ids = list(
+            PackageDerivation.objects.filter(
+                package__in=[target_package, source_package]
+            ).values_list("derivation_id", flat=True)
+        )
+        source_package_attrpaths.update(package=target_package)
+        source_package_derivations.update(package=target_package)
+        target_package.maintainers.add(*source_package.maintainers.all())
+
+        named = min(
+            target_package,
+            source_package,
+            key=lambda pkg: (len(pkg.name), pkg.name),
+        )
+        target_package.name, target_package.homepage, target_package.description = (
+            named.name,
+            named.homepage,
+            named.description,
+        )
+        target_package.user_edited = True
+        target_package.save(
+            update_fields=["name", "homepage", "description", "user_edited"]
+        )
+
+        source_package.delete()
+        _refresh_suggestions_on_commit(affected_derivation_ids)
+        return target_package
+
+
+def _lock_clustering() -> None:
+    # Same lock as clustering, without waiting, so a running clustering job surfaces as a conflict.
+    if not pglock.advisory(
+        "package-clustering", xact=True, timeout=0, side_effect=pglock.Return
+    ).acquire():
+        raise PackageCorrectionConflictError(
+            "Packages are being clustered, try again shortly."
+        )
+
+
+def _lock_packages(pks: list[int]) -> dict[int, Package]:
+    try:
+        packages = {
+            pkg.pk: pkg
+            for pkg in Package.objects.filter(pk__in=pks)
+            .order_by("pk")
+            .select_for_update(nowait=True)
+        }
+    except DatabaseError as error:
+        raise PackageCorrectionConflictError(
+            "The packages are being changed, try again shortly."
+        ) from error
+    if missing := set(pks) - packages.keys():
+        raise Package.DoesNotExist(f"No packages with ids {sorted(missing)}")
+    return packages
+
+
+def _lock_attrpaths(package: Package, attrpaths: list[str]) -> PackageAttrpathQuerySet:
+    """
+    Lock these attributes of the package, failing if another job, such as garbage collection, holds or removed any of them.
+    """
+    rows: PackageAttrpathQuerySet = PackageAttrpath.objects.filter(  # type: ignore[assignment]
+        package=package, attrpath__in=attrpaths
+    )
+    try:
+        found = set(
+            rows.select_for_update(nowait=True).values_list("attrpath", flat=True)
+        )
+    except DatabaseError as error:
+        raise PackageCorrectionConflictError(
+            "The package's attributes are being changed, try again shortly."
+        ) from error
+    if missing := sorted(set(attrpaths) - found):
+        raise ValidationError(
+            {"attrpaths": "Not attributes of this package: " + ", ".join(missing)}
+        )
+    return rows
+
+
+def _refresh_suggestions_on_commit(derivation_ids: list[int]) -> None:
+    # Imported here: `shared.models.linkage` imports this module.
+    from shared.channels import RefreshSuggestion
+    from shared.models.linkage import DerivationClusterProposalLink
+
+    suggestion_pks = list(
+        DerivationClusterProposalLink.objects.filter(derivation_id__in=derivation_ids)
+        .values_list("proposal_id", flat=True)
+        .distinct()
+    )
+
+    def notify() -> None:
+        for pk in suggestion_pks:
+            pgpubsub.notify(RefreshSuggestion, pk=pk)
+
+    transaction.on_commit(notify)

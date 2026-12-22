@@ -21,6 +21,8 @@ class Package(models.Model):
     homepage = models.URLField(null=True)
     description = models.TextField(null=True)
     maintainers = models.ManyToManyField(NixMaintainer)
+    # Set when a user merges or splits packages, so clustering doesn't overwrite the correction.
+    user_edited = models.BooleanField(default=False)
 
     search_vector = SearchVectorField(null=True)
 
