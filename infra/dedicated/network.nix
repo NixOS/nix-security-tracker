@@ -6,7 +6,6 @@ let
   inherit (topology) bridge host network;
   guests = builtins.attrValues topology.guests;
   running = builtins.filter (guest: guest.enable) guests;
-  inherit (topology.guests) production;
 in
 {
   networking = {
@@ -18,27 +17,15 @@ in
       enable = true;
       externalInterface = host.interface;
       internalInterfaces = [ bridge ];
-      forwardPorts =
-        map (guest: {
-          proto = "tcp";
-          sourcePort = guest.sshPort;
-          destination = "${guest.ipv4}:22";
-        }) running
-        # So `ssh tracker.security.nixos.org` reaches production over IPv4 as well as IPv6.
-        ++ lib.optional production.enable {
-          proto = "tcp";
-          sourcePort = 22;
-          destination = "${production.ipv4}:22";
-        };
+      forwardPorts = map (guest: {
+        proto = "tcp";
+        sourcePort = guest.sshPort;
+        destination = "${guest.ipv4}:22";
+      }) running;
     };
   };
 
-  # Forwarding IPv4 port 22 to production takes it away from the host, so it listens on another
-  # port too. Port 22 on its IPv6 address still reaches it.
-  services.openssh.ports = [
-    22
-    host.sshPort
-  ];
+  services.openssh.ports = [ host.sshPort ];
 
   systemd.network = {
     # Unset by default, which leaves the sysctls alone; the NAT module only covers IPv4.
