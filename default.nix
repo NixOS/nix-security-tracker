@@ -66,7 +66,6 @@ rec {
   };
 
   # NixOS systems for deployment, see infra/deploy.sh
-  staging = nixos ./infra/staging.nix { };
   production = nixos ./infra/production.nix { };
   # The dedicated host and its guests. As in NixOps, every machine gets the whole network as a
   # module argument (`topology`), and each guest also gets its own entry in it (`guest`).
@@ -101,7 +100,6 @@ rec {
   systems =
     builtins.mapAttrs (_: system: system.config.system.build.toplevel) {
       inherit
-        staging
         production
         dedicated-host
         dedicated-production

@@ -11,10 +11,7 @@ TARGET=${2:-staging}
 # What to deploy where. The dedicated host's SSH ports are in infra/dedicated/topology.nix.
 case "$TARGET" in
   staging)
-    ATTR=dedicated-staging HOST=65.21.200.158 PORT=2211 ;;
-  # The retired Hetzner Cloud VM, which relays to the host until DNS moves.
-  hetzner-staging)
-    ATTR=staging HOST=188.245.41.195 PORT=22 ;;
+    ATTR=dedicated-staging HOST=tracker-staging.security.nixos.org PORT=2211 ;;
   production)
     ATTR=production HOST=tracker.security.nixos.org PORT=22 ;;
   host)
