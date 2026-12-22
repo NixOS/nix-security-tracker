@@ -1,34 +1,29 @@
 # Nixpkgs security tracker infrastructure
 
 This directory contains the infrastructure configuration for the Nixpkgs security tracker.
-This includes both the NixOS configuration as well as the Terraform/OpenTofu files to spin up the resources.
+
+The infrastructure is being migrated from [Hetzner Cloud](https://www.hetzner.com/cloud/), under the `nixpkgs-security-tracker` project, to a hetzner [dedicated host](./dedicated).
 
 ## Hetzner Cloud
 
-The infrastructure currently resides in [Hetzner Cloud](https://www.hetzner.com/cloud/), under the `nixpkgs-security-tracker` project.
+The production server currently resides in [Hetzner Cloud](https://www.hetzner.com/cloud/), under the `nixpkgs-security-tracker` project.
 To request access to the project on Hetzner Cloud, contact the [NixOS infrastructure team](https://nixos.org/community/teams/infrastructure/).
 Besides the infrastructure team, @erethon also has access, but can't add users to the project.
 
-
-## NixOS hosts
-
-Since Hetzner Cloud doesn't support NixOS out of the box, the VM was initially spawned as a Debian host and then it was converted to NixOS as per the [provisioning NixOS via SSH tutorial](https://nix.dev/tutorials/nixos/provisioning-remote-machines).
-If in the future we need to create more VMs and do it in a declarative way, we can use [nixos-anywhere](https://github.com/nix-community/nixos-anywhere).
-
 ## Dedicated host
 
-In the near future, the [dedicated host](./dedicated) will run the production, staging and support guests as [cloud-hypervisor](https://www.cloudhypervisor.org/) VMs on ZFS volumes.
+The [dedicated host](./dedicated) currently runs the staging and support guests as [cloud-hypervisor](https://www.cloudhypervisor.org/) VMs on ZFS volumes.
 Guest names, addresses, sizes and disks are all in [`dedicated/topology.nix`](./dedicated/topology.nix).
 
-- host: Runs only the VMs, network and vmagent/vlagent to ship metrics and logs to the support guest.
-  - VMs: cloud hypervisor units (`vm-<name>.service`, these don't restart automatically when changed)
+- host: minimal by design, runs the following:
+  - VMs: cloud hypervisor units (`vm-<name>.service`, set not to restart when the configuration changes)
   - nginx: relay https by SNI, http by `Host` header to the guests.
   - vlagent/vmagent: ship local metrics and logs to the support guest.
   - ipv4 nat
-  - ssh port forwarding: 22 to production, 2200 to the host, 2210 to production, 2211 to staging, 2212 to support.
-  - ipv6 routing: each guest has a public address in `2a01:4f9:3b:220e:1::/80`. They also listen to the same SSH port as on the host.
+  - ssh ports: 2200 for the host itself, forwarded: 2210 to production, 2211 to staging, 2212 to support.
+  - ipv6 routing: each guest has a public address in `2a01:4f9:3b:220e:1::/80`, and also listen to the same respective ssh ports.
 
-- Guests: ordinary NixOS machines, boot from their own disk (zfs volume on the host).
+- Guests: ordinary NixOS machines, boot from their own zfs volume on the host.
   - support: runs victoriametrics, victorialogs, grafana.
     Grafana on the support guest only listens locally: `ssh -L 3000:localhost:3000 -p 2212 root@65.21.200.158`.
   - staging, production: separate volume for postgres data that can be snapshotted on the host.
@@ -78,7 +73,7 @@ Similarly, merges on the `production` branch get automatically applied to tracke
 To request access, open a pull request with:
 
 - Your SSH public key added to a file `<your-github-handle>` in the [`keys`](./keys) directory
-- In the respective environment ([staging](./staging.nix), [production](./production.nix), or [both](./common.nix)), an addition to:
+- In the respective environment ([staging](./roles/staging.nix), [production](./roles/production.nix), or [both](./common.nix)), an addition to:
   - `custom.dump-db.authorizedKeyFiles` for [obtaining a copy of the database](../CONTRIBUTING.md#resetting-the-database)
   - `users.users.root.openssh.authorizedKeys.keyFiles` for full access (only needed for operators, all development can be done locally)
 
