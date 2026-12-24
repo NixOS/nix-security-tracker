@@ -547,6 +547,8 @@ def is_version_affected(version_statuses: list[str]) -> Version.Status:
     return max(
         (Version.Status(status) for status in version_statuses),
         default=Version.Status.UNKNOWN,
+        # `max()` compares with `>`, which `Version.Status` inherits from `str`, so rank explicitly.
+        key=lambda status: status._rank,
     )
 
 
