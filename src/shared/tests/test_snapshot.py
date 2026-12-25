@@ -1,5 +1,6 @@
 from collections.abc import Callable
 from datetime import timedelta
+from functools import partial
 from io import StringIO
 from typing import Any
 from unittest import mock
@@ -24,6 +25,14 @@ from shared.package_clustering import cluster_packages
 from shared.snapshot import BranchSnapshot, Outcome, update_branch_snapshot
 
 Kind = BranchAttributeChange.Kind
+
+
+@pytest.fixture
+def make_evaluation(
+    make_evaluation: Callable[..., NixEvaluation],
+) -> Callable[..., NixEvaluation]:
+    """Evaluations whose branch has yet to move to them"""
+    return partial(make_evaluation, move_branch=False)
 
 
 @pytest.fixture

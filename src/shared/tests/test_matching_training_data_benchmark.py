@@ -16,7 +16,10 @@ import pytest
 from django.core.management import call_command
 
 from shared.evaluation import derivation_as_key
-from shared.matching_training_data import ensure_benchmark_evaluation
+from shared.matching_training_data import (
+    ensure_benchmark_evaluation,
+    snapshot_benchmark_branch,
+)
 from shared.matching_training_data.benchmark import (
     AggregateReport,
     ProposalScore,
@@ -272,6 +275,7 @@ def test_rematch_sees_benchmark_derivations(
         cve_id="CVE-2026-bench-visible", package_name=pkg, product=pkg
     )
     proposal = _proposal(container, drv)
+    snapshot_benchmark_branch()
 
     score = score_proposal(proposal, rematch(proposal))
     assert score.true_positives == 1
@@ -288,6 +292,7 @@ def test_benchmark_matching_command_summary(
         cve_id="CVE-2026-bench-cmd", package_name=pkg, product=pkg
     )
     _proposal(container, drv)
+    snapshot_benchmark_branch()
     out = StringIO()
     err = StringIO()
     call_command("benchmark_matching", stdout=out, stderr=err)

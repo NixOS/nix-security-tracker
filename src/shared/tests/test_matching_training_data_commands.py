@@ -27,7 +27,13 @@ from shared.models.linkage import (
     PackageOverlay,
     ProvenanceFlags,
 )
-from shared.models.nix_evaluation import NixChannel, NixDerivation, NixEvaluation
+from shared.models.nix_evaluation import (
+    NixChannel,
+    NixDerivation,
+    NixEvaluation,
+    NixpkgsBranch,
+)
+from shared.models.snapshot import BranchAttribute
 
 
 @pytest.fixture(autouse=True)
@@ -335,6 +341,43 @@ def test_import_command_is_idempotent(tmp_path: Path, db: None) -> None:
         ).count()
         == 1
     )
+
+
+def test_import_and_purge_take_benchmark_snapshot(tmp_path: Path, db: None) -> None:
+    """
+    Matching only looks at the evaluation a branch is at, so the benchmark branch gets a snapshot of what was imported.
+    """
+    page = tmp_path / "page-00001.json"
+    page.write_text(json.dumps([_sample_api_record("CVE-2026-cmd-snap-1")]))
+    call_command(
+        "import_matching_training_data", "--input", str(tmp_path), stdout=StringIO()
+    )
+
+    branch = NixpkgsBranch.objects.get(name=BENCHMARK_RELEASE_BRANCH)
+    assert branch.current_evaluation is not None
+    assert set(
+        BranchAttribute.objects.filter(branch=branch).values_list("attrpath", "present")
+    ) == {("foo", True)}
+
+    # The benchmark evaluation changes with every import.
+    other = _sample_api_record("CVE-2026-cmd-snap-2")
+    other["derivationclusterproposallink_set"][0]["derivation"].update(
+        attribute="bar", name="bar-1.0"
+    )
+    page.write_text(json.dumps([other]))
+    call_command(
+        "import_matching_training_data", "--input", str(tmp_path), stdout=StringIO()
+    )
+
+    assert set(
+        BranchAttribute.objects.filter(branch=branch).values_list("attrpath", "present")
+    ) == {("foo", True), ("bar", True)}
+
+    call_command("purge_matching_training_data", stdout=StringIO())
+
+    assert set(
+        BranchAttribute.objects.filter(branch=branch).values_list("attrpath", "present")
+    ) == {("foo", False), ("bar", False)}
 
 
 def test_import_bad_schema_version(tmp_path: Path, db: None) -> None:

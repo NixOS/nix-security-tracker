@@ -46,6 +46,7 @@ from shared.models.nix_evaluation import (
 from shared.models.package import Package, PackageAttrpath, PackageDerivation
 from shared.notify_users import create_package_subscription_notifications
 from shared.package_clustering import cluster_packages
+from shared.snapshot import is_newer
 from webview.models import SuggestionNotification as Notification
 
 postgresql_proc = factories.postgresql_proc()
@@ -222,6 +223,9 @@ def make_evaluation(
         state: NixEvaluation.EvaluationState = NixEvaluation.EvaluationState.COMPLETED,
         age: timedelta = timedelta(0),
         commit_sha1: str | None = None,
+        # Whether its branch moves to this evaluation if it's newer, as `update_branch_snapshot()` does once it completes.
+        # This takes no snapshot.
+        move_branch: bool = True,
     ) -> NixEvaluation:
         evaluation = NixEvaluation.objects.create(
             commit_sha1=commit_sha1
@@ -237,6 +241,17 @@ def make_evaluation(
                 updated_at=timezone.now() - age,
             )
             evaluation.refresh_from_db()
+
+        if move_branch and state == NixEvaluation.EvaluationState.COMPLETED:
+            current = (
+                NixpkgsBranch.objects.select_related("current_evaluation")
+                .get(pk=channel.release_branch.pk)
+                .current_evaluation
+            )
+            if current is None or is_newer(evaluation, current):
+                NixpkgsBranch.objects.filter(pk=channel.release_branch.pk).update(
+                    current_evaluation=evaluation
+                )
 
         return evaluation
 

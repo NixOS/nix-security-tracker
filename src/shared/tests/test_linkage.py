@@ -109,6 +109,25 @@ def test_eol_channel_produces_no_matches(
     assert proposal.derivations.count() == 0
 
 
+def test_only_link_the_evaluation_a_branch_is_at(
+    make_container: Callable[..., Container],
+    make_evaluation: Callable[..., NixEvaluation],
+    make_drv: Callable[..., NixDerivation],
+) -> None:
+    """
+    A branch moves to an evaluation some time after it completed.
+    Until then matches come from the evaluation the branch is still at.
+    """
+    current = make_drv(pname="foo", version="1.0")
+    make_drv(pname="foo", version="2.0", evaluation=make_evaluation(move_branch=False))
+
+    container = make_container(package_name="foo")
+    assert build_new_links(container) is True
+
+    proposal = CVEDerivationClusterProposal.objects.get(cve=container.cve)
+    assert list(proposal.derivations.all()) == [current]
+
+
 def test_link_latest_eval_by_creation_not_completion(
     make_container: Callable[..., Container],
     make_evaluation: Callable[..., NixEvaluation],

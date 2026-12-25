@@ -9,6 +9,7 @@ from django.db import transaction
 from shared.matching_training_data.serializers import (
     BENCHMARK_RELEASE_BRANCH,
     TRAINING_ORG_UUID,
+    snapshot_benchmark_branch,
 )
 from shared.models.cve import CveRecord
 from shared.models.nix_evaluation import NixDerivation
@@ -34,4 +35,5 @@ def purge_training_corpus() -> dict[str, int]:
     for label, count in drv_details.items():
         totals[label] = totals.get(label, 0) + count
 
+    snapshot_benchmark_branch()
     return totals
