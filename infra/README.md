@@ -1,27 +1,67 @@
 # Nixpkgs security tracker infrastructure
 
 This directory contains the infrastructure configuration for the Nixpkgs security tracker.
-This includes both the NixOS configuration as well as the Terraform/OpenTofu files to spin up the resources.
+
+The infrastructure is being migrated from [Hetzner Cloud](https://www.hetzner.com/cloud/), under the `nixpkgs-security-tracker` project, to a hetzner [dedicated host](./dedicated).
 
 ## Hetzner Cloud
 
-The infrastructure currently resides in [Hetzner Cloud](https://www.hetzner.com/cloud/), under the `nixpkgs-security-tracker` project.
+The production server currently resides in [Hetzner Cloud](https://www.hetzner.com/cloud/), under the `nixpkgs-security-tracker` project.
 To request access to the project on Hetzner Cloud, contact the [NixOS infrastructure team](https://nixos.org/community/teams/infrastructure/).
 Besides the infrastructure team, @erethon also has access, but can't add users to the project.
 
-## Terraform/OpenTofu
+## Dedicated host
 
-OpenTofu is used to spin up the VM infrastructure.
-Its state is stored in Hetzner's Object Storage service.
+The [dedicated host](./dedicated) currently runs the staging and support guests as [cloud-hypervisor](https://www.cloudhypervisor.org/) VMs on ZFS volumes.
+Guest names, addresses, sizes and disks are all in [`dedicated/topology.nix`](./dedicated/topology.nix).
 
-Running `nix-shell` in this directory will drop you in a shell with OpenTofu available.
-To quickly get information on the committed state run `tofu show`.
-For more instructions on how to use OpenTofu refer to the [upstream documentation](https://opentofu.org/docs/).
+- host: minimal by design, runs the following:
+  - VMs: cloud hypervisor units (`vm-<name>.service`, set not to restart when the configuration changes)
+  - nginx: relay https by SNI, http by `Host` header to the guests.
+  - vlagent/vmagent: ship local metrics and logs to the support guest.
+  - ipv4 nat
+  - ssh ports: 2200 for the host itself, forwarded: 2210 to production, 2211 to staging, 2212 to support.
+  - ipv6 routing: each guest has a public address in `2a01:4f9:3b:220e:1::/80`, and also listen to the same respective ssh ports.
 
-## NixOS hosts
+- Guests: ordinary NixOS machines, boot from their own zfs volume on the host.
+  - support: runs victoriametrics, victorialogs, grafana.
+    Grafana on the support guest only listens locally: `ssh -L 3000:localhost:3000 -p 2212 root@65.21.200.158`.
+  - staging, production: separate volume for postgres data that can be snapshotted on the host.
 
-Since Hetzner Cloud doesn't support NixOS out of the box, the VM was initially spawned as a Debian host and then it was converted to NixOS as per the [provisioning NixOS via SSH tutorial](https://nix.dev/tutorials/nixos/provisioning-remote-machines).
-If in the future we need to create more VMs and do it in a declarative way, we can use [nixos-anywhere](https://github.com/nix-community/nixos-anywhere).
+All machines can be built with `nix-build -A systems.dedicated-<host|production|staging|support>` from ../default.nix and deployed with `infra/deploy.sh` from the repository root.
+
+Serial console, from the host: `socat -,raw,echo=0,escape=0x1d UNIX-CONNECT:/run/vm-<name>/serial.sock` (`Ctrl-]` to exit).
+
+CI deploys the support guest on every merge to `main`, and the host on every merge to `production`.
+Try changes to the host's network with `test` before merging: a reboot undoes it.
+
+```bash
+infra/deploy.sh test host
+infra/deploy.sh switch support
+```
+
+### Adding a guest
+
+1. Create its zvols on the host, with the sizes from `topology.nix`.
+
+   ```bash
+   zfs create -o canmount=off -o mountpoint=none -o primarycache=metadata zroot/vms  # once
+   zfs create -V 30G -o volblocksize=16K zroot/vms/support
+   ```
+
+2. Build its installer and copy it to the host, then run it there.
+   It refuses to touch a disk that isn't empty or a guest that is running.
+
+   ```bash
+   NIX_SSHOPTS="-p 2200" nix-copy-closure --to root@65.21.200.158 $(nix-build -A dedicated-install.support)
+   ssh -p 2200 root@65.21.200.158 /nix/store/...-install-support/bin/install-support [--ssh-host-keys DIR]
+   ```
+
+   It leaves the guest's filesystems mounted under `/mnt/vm-<name>`, so you can copy in state before the first boot.
+   Unmount them with `umount -R /mnt/vm-<name>` when done.
+
+3. Set `enable = true` for the guest in `topology.nix` and deploy the host, which starts the VM and routes its traffic.
+   If it has metrics, deploy the support guest too, so it scrapes the guest instead of its old address.
 
 ## Deploying the security tracker
 
@@ -33,7 +73,7 @@ Similarly, merges on the `production` branch get automatically applied to tracke
 To request access, open a pull request with:
 
 - Your SSH public key added to a file `<your-github-handle>` in the [`keys`](./keys) directory
-- In the respective environment ([staging](./staging.nix), [production](./production.nix), or [both](./common.nix)), an addition to:
+- In the respective environment ([staging](./roles/staging.nix), [production](./roles/production.nix), or [both](./common.nix)), an addition to:
   - `custom.dump-db.authorizedKeyFiles` for [obtaining a copy of the database](../CONTRIBUTING.md#resetting-the-database)
   - `users.users.root.openssh.authorizedKeys.keyFiles` for full access (only needed for operators, all development can be done locally)
 

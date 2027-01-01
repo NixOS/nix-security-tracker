@@ -7,7 +7,7 @@ import {
 import type { Issue } from "@/api/generated/models";
 import { IssuePublishedToast } from "@/components/issues/IssuePublishedToast";
 import { getApiErrorMessage } from "@/utils/apiError";
-import { setCachedSuggestion, staleQuietly } from "@/utils/suggestionCache";
+import { invalidateSharedState, setCachedSuggestion, staleQuietly } from "@/utils/suggestionCache";
 import { toaster } from "@/utils/toaster";
 
 /** Publish a single accepted suggestion as its own GitHub issue. */
@@ -36,6 +36,7 @@ export function useSuggestionPublishMutation(suggestionId: number) {
           description: getApiErrorMessage(err),
         });
       },
+      onSettled: () => invalidateSharedState(queryClient),
     },
   });
 }

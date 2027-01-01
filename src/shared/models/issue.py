@@ -1,6 +1,7 @@
 import logging
 import sys
 from collections.abc import Iterable
+from datetime import datetime
 from enum import STRICT, IntFlag, auto
 from typing import Any
 from urllib.parse import urljoin
@@ -124,6 +125,58 @@ class NixpkgsIssueQuerySet(models.QuerySet):
 
     def open(self) -> "NixpkgsIssueQuerySet":
         return self.exclude(pk__in=self.closed())
+
+    def changed_since(self, since: datetime) -> "NixpkgsIssueQuerySet":
+        # Imported here, since at the top they would be re-exported through the models package, where the type checker cannot resolve them.
+        from shared.models import (
+            CVEDerivationClusterProposalStatusEvent,  # type: ignore
+            MaintainerOverlayEvent,  # type: ignore
+            PackageOverlayEvent,  # type: ignore
+            ReferenceUrlOverlayEvent,  # type: ignore
+        )
+
+        # Overlay events are found through the suggestion they recorded, since the overlay itself may be gone.
+        overlay_events = models.Q()
+        for overlay_event in (
+            PackageOverlayEvent,
+            MaintainerOverlayEvent,
+            ReferenceUrlOverlayEvent,
+        ):
+            overlay_events |= models.Exists(
+                overlay_event.objects.filter(
+                    suggestion__nixpkgs_issue=models.OuterRef("pk"),
+                    pgh_created_at__gte=since,
+                )
+            )
+
+        return self.filter(
+            models.Q(updated_at__gte=since)
+            | models.Exists(
+                CVEDerivationClusterProposalStatusEvent.objects.filter(
+                    pgh_obj__nixpkgs_issue=models.OuterRef("pk"),
+                    pgh_created_at__gte=since,
+                )
+            )
+            | overlay_events
+            | models.Exists(
+                GitHubEvent.objects.filter(
+                    item__nixpkgs_issues=models.OuterRef("pk"),
+                    created_at__gte=since,
+                )
+            )
+            | models.Exists(
+                GitHubEvent.objects.filter(
+                    item__closes__issue__nixpkgs_issues=models.OuterRef("pk"),
+                    created_at__gte=since,
+                )
+            )
+            | models.Exists(
+                GitHubClosingReference.objects.filter(
+                    issue__nixpkgs_issues=models.OuterRef("pk"),
+                    created_at__gte=since,
+                )
+            )
+        )
 
 
 class NixpkgsIssue(TimeStampMixin):
@@ -249,6 +302,9 @@ class NixpkgsIssue(TimeStampMixin):
                 in_issue_draft=False,
                 updated_at=timezone.now(),
             )
+            # The issue becomes visible only when this transaction commits, after the round trip to GitHub.
+            # Dating it now, rather than at its creation, keeps clients that poll for changes from missing it.
+            issue.save(update_fields=["updated_at"])
         return issue
 
 
@@ -346,6 +402,7 @@ class GitHubClosingReference(models.Model):
     issue = models.ForeignKey(
         GitHubItem, on_delete=models.CASCADE, related_name="closed_by"
     )
+    created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:  # type: ignore[override]
         constraints = [

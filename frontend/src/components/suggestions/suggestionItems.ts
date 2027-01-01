@@ -1,6 +1,7 @@
 import type {
   Maintainer,
   PackageGroup,
+  SharedPackage,
   SuggestionMaintainers,
   SuggestionPackage,
   SuggestionPackageBranches,
@@ -48,7 +49,11 @@ export function referenceRows(
   );
 }
 
-export type PackageEntry = { attribute: string; pkg: SuggestionPackage };
+/** What the packages list shows of a package. */
+export type PackageEntry = {
+  attribute: string;
+  pkg: Pick<SuggestionPackage, "description" | "branches">;
+};
 
 /**
  * Packages added by hand can be deleted rather than ignored, even if the matcher found them too.
@@ -114,11 +119,37 @@ export function packageSlotRows(
   unavailable: readonly string[],
   groups: readonly PackageGroup[],
 ): ItemRow<PackageSlot>[] {
+  return slotRows(packageRows(packages, unavailable), groups);
+}
+
+/**
+ * Rows of the packages every suggestion of a selection holds, laid out like a suggestion's.
+ * Versions are left out, since they may differ from one suggestion to the next.
+ */
+export function sharedPackageSlotRows(
+  packages: Record<string, SharedPackage>,
+  groups: readonly PackageGroup[],
+): ItemRow<PackageSlot>[] {
+  const rows = Object.entries(packages).map(([attribute, { status, description }]) => ({
+    key: attribute,
+    item: { attribute, pkg: { description, branches: {} } },
+    state: status,
+  }));
+  return slotRows(
+    sortedRows(rows, (row) => row.key),
+    groups,
+  );
+}
+
+function slotRows(
+  rows: readonly ItemRow<PackageEntry>[],
+  groups: readonly PackageGroup[],
+): ItemRow<PackageSlot>[] {
   const groupOf = new Map(
     groups.flatMap((group) => group.attributes.map((a) => [a, group] as const)),
   );
   const slots = new Map<string, PackageSlot>();
-  for (const row of packageRows(packages, unavailable)) {
+  for (const row of rows) {
     const group = groupOf.get(row.item.attribute);
     const key = group ? `package-${group.package_id}` : row.key;
     const slot = slots.get(key) ?? { group, attributes: [] };
@@ -135,8 +166,11 @@ export function packageSlotRows(
 /**
  * Orphan maintainers (no longer associated with any active package) are left out, whether active or ignored.
  * Maintainers added by hand are never orphans, and come last.
+ * Also lists what the maintainers of a selection have in common.
  */
-export function maintainerRows(maintainers: SuggestionMaintainers): ItemRow<Maintainer>[] {
+export function maintainerRows(
+  maintainers: Record<string, { maintainer: Maintainer; status: ItemState; orphan: boolean }>,
+): ItemRow<Maintainer>[] {
   const rows = Object.entries(maintainers)
     .filter(([, { orphan }]) => !orphan)
     .map(([githubId, { maintainer, status }]) => ({

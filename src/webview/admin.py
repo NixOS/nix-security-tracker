@@ -22,15 +22,17 @@ class ReadOnlyMixin:
 
     model: type[models.Model]
 
-    def get_fields(self, request: object, obj: models.Model | None = None) -> list[str]:
-        return [field.name for field in self.model._meta.fields]
+    def get_fields(
+        self, request: object, obj: models.Model | None = None
+    ) -> tuple[str, ...]:
+        return tuple(field.name for field in self.model._meta.fields)
 
     def get_readonly_fields(
         self, request: object, obj: models.Model | None = None
     ) -> list[str]:
         # existing objects are read-only
         if obj:
-            return self.get_fields(request, obj)
+            return list(self.get_fields(request, obj))
         # all fields, except automatic ones, are writeable on creation (for debugging)
         else:
             return [
@@ -64,7 +66,7 @@ class AutocompleteMixin:
                     self.autocomplete_fields.append(field.name)
 
                 # Add search_fields to the referenced models
-                related_model = field.remote_field.model
+                related_model = field.related_model
                 related_admin = admin.site._registry.get(related_model)
                 if not related_admin:
                     related_admin = self.create_related_admin(related_model)

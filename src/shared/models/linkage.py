@@ -1,4 +1,4 @@
-from collections.abc import Callable
+from collections.abc import Callable, Hashable
 from copy import copy
 from dataclasses import dataclass
 from enum import STRICT, IntFlag
@@ -17,7 +17,7 @@ from django.utils.functional import classproperty
 from django.utils.translation import gettext_lazy as _
 
 import shared.models.cached
-from shared.models.cve import AffectedProduct, CveRecord, Reference, Version
+from shared.models.cve import AffectedProduct, CveRecord, Version
 from shared.models.nix_evaluation import (
     NixDerivation,
     NixEvaluation,
@@ -59,6 +59,10 @@ STATUS_TRANSITIONS: list[tuple[str, str]] = [
 ]
 
 
+# NOTE(@florentc): Dismissed and published suggestions are frozen: their references, packages and maintainers no longer change.
+EDITABLE_STATUSES = {SuggestionStatus.PENDING, SuggestionStatus.ACCEPTED}
+
+
 class BulkValidationError(Exception):
     """
     Raised when a bulk operation cannot be applied to every selected suggestion.
@@ -81,10 +85,14 @@ class SharedState:
     """What a selection of suggestions has in common (see :meth:`shared_state`)."""
 
     status: str | None
+    # Whether every selected suggestion accepts changes to its references, packages and maintainers.
+    editable: bool
     in_issue_draft: bool | None
     # Empty string when every suggestion holds no comment, None when they differ.
     comment: str | None
     packages: dict[str, dict]
+    # The package groups of the shared packages, limited to them.
+    package_groups: list[dict]
     maintainers: dict[str, dict]
     url_references: dict[str, dict]
 
@@ -124,11 +132,13 @@ class PackageStatusesWithoutAdded(JSONObjectStatuses):
 def _shared_entries(
     per_suggestion: list[dict[str, dict]],
     merge: Callable[[list[dict]], dict] = lambda entries: entries[0],
+    state: Callable[[dict], Hashable] = lambda entry: entry["status"],
 ) -> dict[str, dict]:
     """
     Keep the entries every suggestion holds, in the same state (intersection).
 
-    An entry missing from one suggestion, or with different statuses across suggestions, is left out.
+    An entry missing from one suggestion, or in different states across suggestions, is left out.
+    `state` tells what an entry's state is; by default, its status.
 
     Only the key identifies an entry, so the copies held by each suggestion may differ
     (a reference carries the name and tags it was given on that suggestion, a maintainer
@@ -141,7 +151,7 @@ def _shared_entries(
     shared = {}
     for key in keys:
         entries = [suggestion[key] for suggestion in per_suggestion]
-        if len({entry["status"] for entry in entries}) == 1:
+        if len({state(entry) for entry in entries}) == 1:
             shared[key] = merge(entries)
     return shared
 
@@ -417,6 +427,7 @@ class CVEDerivationClusterProposalQuerySet(models.QuerySet):
                     github_id: {
                         "maintainer": entry["maintainer"],
                         "status": entry["status"],
+                        "orphan": entry["orphan"],
                     }
                     for github_id, entry in payload_maintainers.items()
                     if entry["status"] != "added"
@@ -424,14 +435,48 @@ class CVEDerivationClusterProposalQuerySet(models.QuerySet):
             )
             references.append(payload_references)
 
+        shared_packages = _shared_entries(packages)
+        package_groups = self.shared_package_descriptions(shared_packages)
+
         return SharedState(
             status=next(iter(statuses)) if len(statuses) == 1 else None,
+            editable=statuses <= EDITABLE_STATUSES,
             in_issue_draft=next(iter(drafts)) if len(drafts) == 1 else None,
             comment=next(iter(comments)) if len(comments) == 1 else None,
-            packages=_shared_entries(packages),
-            maintainers=_shared_entries(maintainers),
+            packages=shared_packages,
+            package_groups=package_groups,
+            # NOTE(@florentc): Whether a maintainer is an orphan is part of its state, as on a suggestion.
+            maintainers=_shared_entries(
+                maintainers, state=lambda entry: (entry["status"], entry["orphan"])
+            ),
             url_references=_shared_entries(references, merge=merge_references),
         )
+
+    def shared_package_descriptions(
+        self, shared_packages: dict[str, dict]
+    ) -> list[dict]:
+        """
+        To each shared package add its description, and return the package groups they belong to.
+
+        Every selected suggestion holds every shared package, so any one of them describes it.
+        Reading a single payload keeps the cost independent of the size of the selection.
+        """
+        if not shared_packages:
+            return []
+        payload_packages, payload_groups = self.values_list(
+            KeyTransform("packages", "cached__payload"),
+            KeyTransform("attribute_package_groups", "cached__payload"),
+        ).first() or ({}, [])
+        for attribute, entry in shared_packages.items():
+            # NOTE(@florentc): The suggestion read here may have changed since the shared packages were computed.
+            package = payload_packages.get(attribute, {}).get("package", {})
+            entry["description"] = package.get("description")
+        groups = []
+        for group in payload_groups:
+            attributes = [a for a in group["attributes"] if a in shared_packages]
+            if attributes:
+                groups.append({**group, "attributes": attributes})
+        return groups
 
 
 @pghistory.track(
@@ -462,9 +507,11 @@ class CVEDerivationClusterProposal(TimeStampMixin):
             "hardware_only_cpe",
             _("hardware only"),
         )
+        # NOTE(@florentc): Suggestions with too many matches now stay untriaged.
+        # This reason only remains on suggestions dismissed automatically before that.
         MAX_MATCHES_EXCEEDED = (
             "max_matches_exceeded",
-            _("max. allowed matches exceeded"),
+            _("max. allowed matches exceeded (archived)"),
         )
         KNOWN_VULNERABILITY = (
             "known_vulnerability",
@@ -481,7 +528,7 @@ class CVEDerivationClusterProposal(TimeStampMixin):
 
     @classproperty
     def CURRENT_ALGORITHM_VERSION(cls) -> int:  # noqa: N802
-        return 2
+        return 3
 
     cached: "shared.models.cached.CachedSuggestions"
 
@@ -529,8 +576,9 @@ class CVEDerivationClusterProposal(TimeStampMixin):
         help_text=_("Reason for rejection (automatic or manual)"),
     )
 
-    rejection_match_count = models.PositiveIntegerField(null=True, blank=True)
-    rejection_max_matches_limit = models.PositiveIntegerField(null=True, blank=True)
+    # Set only when the matcher last found more derivations than the limit, so it linked none.
+    too_many_matches_count = models.PositiveIntegerField(null=True, blank=True)
+    too_many_matches_limit = models.PositiveIntegerField(null=True, blank=True)
 
     algorithm_version = models.IntegerField(
         default=0,
@@ -538,16 +586,30 @@ class CVEDerivationClusterProposal(TimeStampMixin):
     )
 
     @property
-    def is_frozen(self) -> bool:
-        return self.status not in [
-            CVEDerivationClusterProposal.Status.PENDING,
-            CVEDerivationClusterProposal.Status.ACCEPTED,
-        ]
+    def too_many_matches(self) -> bool:
+        return self.too_many_matches_count is not None
 
-    @property
-    def references(self) -> list[Reference]:
-        """Get all unique references from all containers of the CVE attached to this suggestion."""
-        return list(Reference.objects.filter(container__cve=self.cve).distinct())
+    def check_not_frozen(self) -> None:
+        """
+        Raise if this suggestion no longer accepts changes to its references, packages and maintainers.
+
+        Locks the suggestion until the end of the transaction, so that its status cannot change before the edit is committed.
+        """
+        self.status = (
+            CVEDerivationClusterProposal.objects.select_for_update()
+            .values_list("status", flat=True)
+            .get(pk=self.pk)
+        )
+        self._raise_if_frozen()
+
+    def _raise_if_frozen(self) -> None:
+        """
+        Raise if the status last read for this suggestion no longer accepts changes.
+        """
+        if self.status not in EDITABLE_STATUSES:
+            raise ValidationError(
+                {"status": f"Suggestions in status '{self.status}' cannot be edited"}
+            )
 
     def affected_version_constraints(self) -> models.QuerySet[Version]:
         """
@@ -598,8 +660,9 @@ class CVEDerivationClusterProposal(TimeStampMixin):
             parent_evaluation__in=NixEvaluation.objects.latest_completed_per_branch(),
             metadata__isnull=False,
         )
-        cluster_packages(candidates, update_packages=True)
-        # Clustering skips derivations another transaction is clustering at the same time.
+        cluster_packages(candidates, update_packages=True, lock_timeout=0)
+        # Clustering skips derivations another transaction is clustering at the same time,
+        # and skips the whole batch if another transaction holds the clustering lock.
         # Read once, so concurrent clustering can't change the result halfway through.
         derivations = dict(
             candidates.filter(package_link__isnull=False).values_list("pk", "attribute")
@@ -673,6 +736,7 @@ class CVEDerivationClusterProposal(TimeStampMixin):
         """
         Raise unless all these packages can be ignored on this suggestion.
         """
+        self.check_not_frozen()
         packages = self.cached.payload["packages"]
         overlay_types = dict(
             self.package_overlays.filter(
@@ -742,6 +806,7 @@ class CVEDerivationClusterProposal(TimeStampMixin):
         """
         Raise unless all these packages can be restored on this suggestion.
         """
+        self.check_not_frozen()
         ignored = set(
             self.package_overlays.filter(
                 package_attribute__in=package_attributes,
@@ -772,6 +837,7 @@ class CVEDerivationClusterProposal(TimeStampMixin):
         """
         Raise unless all these packages can be manually added to this suggestion.
         """
+        self.check_not_frozen()
         packages = self.cached.payload["packages"]
         errors = []
         # Like the matcher, which leaves them out.
@@ -860,6 +926,7 @@ class CVEDerivationClusterProposal(TimeStampMixin):
         """
         Raise unless all these packages can be removed from this suggestion.
         """
+        self.check_not_frozen()
         added = set(
             self.package_overlays.filter(
                 package_attribute__in=package_attributes,
@@ -940,9 +1007,11 @@ class CVEDerivationClusterProposal(TimeStampMixin):
             unavailable_packages,
         )
 
-        derivations = linked_derivations(self)
+        derivations = linked_derivations([self])[self.pk]
+        # Not `self.package_overlays.all()`, which could return stale prefetched overlays.
+        package_overlays = list(PackageOverlay.objects.filter(suggestion=self))
         packages = suggestion_packages(
-            self, list(self.affected_version_constraints()), derivations
+            list(self.affected_version_constraints()), derivations, package_overlays
         )
         maintainers = categorize_maintainers(
             packages,
@@ -954,7 +1023,7 @@ class CVEDerivationClusterProposal(TimeStampMixin):
             for attribute, entry in packages.items()
         }
         self.cached.payload["unavailable_packages"] = unavailable_packages(
-            self, packages
+            package_overlays, packages
         )
         self.cached.payload["maintainers"] = {
             str(github_id): entry.model_dump(mode="json")
@@ -982,6 +1051,7 @@ class CVEDerivationClusterProposal(TimeStampMixin):
         """
         Raise unless this URL reference can be ignored on this suggestion.
         """
+        self.check_not_frozen()
         if reference_url not in self.cached.payload["url_references"]:
             raise ValidationError(
                 {"reference_url": "Reference not found in the suggestion"}
@@ -1017,6 +1087,7 @@ class CVEDerivationClusterProposal(TimeStampMixin):
         """
         Raise unless this URL reference can be restored on this suggestion.
         """
+        self.check_not_frozen()
         self._cached_entry(
             "url_references",
             reference_url,
@@ -1054,6 +1125,7 @@ class CVEDerivationClusterProposal(TimeStampMixin):
         """
         Raise unless this maintainer can be ignored on this suggestion.
         """
+        self.check_not_frozen()
         if self._original_maintainer(github_id) is None:
             raise ValidationError(
                 {"github_id": "Maintainer not found in original maintainers"}
@@ -1089,6 +1161,7 @@ class CVEDerivationClusterProposal(TimeStampMixin):
         """
         Raise unless this maintainer can be restored on this suggestion.
         """
+        self.check_not_frozen()
         self._cached_entry(
             "maintainers",
             github_id,
@@ -1128,6 +1201,9 @@ class CVEDerivationClusterProposal(TimeStampMixin):
         # FIXME(@fricklerhandwerk): Extract applicaton-specific GitHub-related logic into separate module.
         from shared.github import fetch_user_info
 
+        # NOTE(@florentc): Spares a GitHub request for a suggestion already known to be frozen.
+        # The check that counts runs under the lock below.
+        self._raise_if_frozen()
         if self._is_original_maintainer(github_handle):
             raise ValidationError({"github_handle": "Already a maintainer"})
 
@@ -1148,6 +1224,7 @@ class CVEDerivationClusterProposal(TimeStampMixin):
             )
 
         with transaction.atomic():
+            self.check_not_frozen()
             # The handle may have resolved to an original maintainer known under another handle.
             if self._original_maintainer(maintainer.github_id) is not None:
                 raise ValidationError({"github_handle": "Already a maintainer"})
@@ -1172,6 +1249,7 @@ class CVEDerivationClusterProposal(TimeStampMixin):
     def delete_maintainer(self, github_id: int) -> None:
         """Delete a maintainer that was manually added."""
         with transaction.atomic():
+            self.check_not_frozen()
             self._cached_entry(
                 "maintainers",
                 github_id,
@@ -1274,30 +1352,10 @@ class CVEDerivationClusterProposal(TimeStampMixin):
                         "rejection_reason": "Rejecting a suggestion requires a reason or a comment"
                     }
                 )
-            elif self.rejection_reason == self.RejectionReason.MAX_MATCHES_EXCEEDED:
-                if (
-                    self.rejection_match_count is not None
-                    and self.rejection_max_matches_limit is not None
-                ):
-                    pass
-                elif (
-                    self.rejection_match_count is None
-                    and self.rejection_max_matches_limit is None
-                ):
-                    raise ValidationError(
-                        {
-                            "rejection_reason": "MAX_MATCHES_EXCEEDED requires match count and limit"
-                        }
-                    )
-                else:
-                    raise ValidationError(
-                        {
-                            "rejection_reason": "MAX_MATCHES_EXCEEDED requires both match count and limit"
-                        }
-                    )
             elif self.rejection_reason in (
                 None,  # when comment is set
                 self.RejectionReason.EXCLUSIVELY_HOSTED_SERVICE,
+                self.RejectionReason.MAX_MATCHES_EXCEEDED,
                 self.RejectionReason.NOT_IN_NIXPKGS,
                 self.RejectionReason.HARDWARE_ONLY_CPE,
                 self.RejectionReason.KNOWN_VULNERABILITY,
@@ -1315,6 +1373,14 @@ class CVEDerivationClusterProposal(TimeStampMixin):
                         "rejection_reason": "Cannot set rejection reason on suggeston that is not rejected"
                     }
                 )
+        if (self.too_many_matches_count is None) != (
+            self.too_many_matches_limit is None
+        ):
+            raise ValidationError(
+                {
+                    "too_many_matches_count": "Too many matches requires both the match count and the limit"
+                }
+            )
         if self.in_issue_draft and self.status != SuggestionStatus.ACCEPTED:
             raise ValidationError(
                 {

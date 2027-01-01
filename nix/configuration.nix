@@ -162,19 +162,14 @@ in
         PRODUCTION = cfg.production;
         STATIC_ROOT = "/var/lib/nix-security-tracker/static/"; # trailing slash is required!
         VITE_MANIFEST_PATH = "${cfg.frontend}/.vite/manifest.json";
-        PACKAGE_CLUSTERING_BATCH_SIZE =
-          let
-            parallelism = cfg.suggestionRefreshProcesses + 1; # account for periodic backfill
-            # fall back to implicit Postgres defaults
-            connections = config.services.postgresql.settings.max_connections or 100;
-            locks = config.services.postgresql.settings.max_locks_per_transaction or 64;
-          in
-          connections * locks / parallelism * 4 / 5; # add some margin for other transactions
         REVISION =
-          (builtins.fetchGit {
-            url = ../.;
-            shallow = true;
-          }).rev;
+          if builtins.pathExists ../.git then
+            (builtins.fetchGit {
+              url = ../.;
+              shallow = true;
+            }).rev
+          else
+            "unknown";
       };
       # only override defaults with explicit values
       apply = lib.recursiveUpdate default;
@@ -488,6 +483,27 @@ in
               ${manage.name} backfill_package_clustering
               ${manage.name} rematch_stale_suggestions
               ${manage.name} regenerate_cached_suggestions
+            '';
+          };
+
+          # Evaluations get a snapshot when they complete.
+          # This is for the first deployment, on new branches that start at a commit we already evaluated, and on evaluations whose snapshot failed.
+          nix-security-tracker-branch-snapshots = {
+            description = "Web security tracker - catch up on branch snapshots";
+            wantedBy = [ "nix-security-tracker-workers.target" ];
+            after = [
+              "network.target"
+              "postgresql.service"
+              "nix-security-tracker-migrations.service"
+            ];
+            requires = [
+              "postgresql.service"
+              "nix-security-tracker-migrations.service"
+            ];
+
+            serviceConfig.Type = "oneshot";
+            script = ''
+              ${manage.name} backfill_branch_snapshots
             '';
           };
 

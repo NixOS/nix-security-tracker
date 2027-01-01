@@ -1,9 +1,8 @@
 from typing import Any
 
 from django.conf import settings
-from django.db.models import F
 
-from shared.models import NixMaintainer
+from shared.models import NixEvaluation, NixMaintainer
 
 
 # Request utilities
@@ -23,8 +22,8 @@ def can_access_matching_training_data(user: Any) -> bool:
 def ismaintainer(user: Any) -> bool:
     return NixMaintainer.objects.filter(
         github_id=user.socialaccount_set.get(provider="github").uid,
-        nixderivationmeta__derivation__parent_evaluation__commit_sha1=F(
-            "nixderivationmeta__derivation__parent_evaluation__on_branches__head_sha1_commit"
+        nixderivationmeta__derivation__parent_evaluation__in=NixEvaluation.objects.latest_completed_per_branch().filter(
+            on_branches__name=settings.TRACKING_BRANCH
         ),
     ).exists()
 

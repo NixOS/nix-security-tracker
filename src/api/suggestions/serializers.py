@@ -290,6 +290,10 @@ class SuggestionSerializer(serializers.Serializer):
     )
     comment = serializers.CharField(allow_null=True, required=False)
     in_issue_draft = serializers.BooleanField()
+    too_many_matches = serializers.BooleanField(
+        read_only=True,
+        help_text="The matcher found too many packages to link them, so they have to be added by hand.",
+    )
     issue_code = serializers.CharField(
         source="nixpkgs_issue.code", allow_null=True, required=False
     )
@@ -415,6 +419,7 @@ class SharedPackageSerializer(serializers.Serializer):
     status = serializers.ChoiceField(
         choices=[status.value for status in CachedSuggestion.PackageStatus]
     )
+    description = serializers.CharField(allow_null=True)
 
 
 class SharedMaintainerSerializer(serializers.Serializer):
@@ -426,6 +431,9 @@ class SharedMaintainerSerializer(serializers.Serializer):
             CachedSuggestion.MaintainerStatus.ACTIVE.value,
             CachedSuggestion.MaintainerStatus.IGNORED.value,
         ]
+    )
+    orphan = serializers.BooleanField(
+        help_text="Whether this maintainer no longer has any active package in every selected suggestion.",
     )
 
 
@@ -440,6 +448,9 @@ class SuggestionSharedStateSerializer(serializers.Serializer):
         allow_null=True,
         help_text="The status shared by the whole selection, null when they differ.",
     )
+    editable = serializers.BooleanField(
+        help_text="Whether every selected suggestion accepts changes to its references, packages and maintainers, which dismissed and published suggestions do not.",
+    )
     in_issue_draft = serializers.BooleanField(
         allow_null=True,
         help_text="Whether the whole selection is in the issue draft, or out of it, null when it is mixed.",
@@ -453,9 +464,13 @@ class SuggestionSharedStateSerializer(serializers.Serializer):
         child=SharedPackageSerializer(),
         help_text="Packages every selected suggestion holds with the same status, keyed by attribute.",
     )
+    package_groups = PackageGroupSerializer(
+        many=True,
+        help_text="The package groups of the shared packages, listing only shared attributes.",
+    )
     maintainers = serializers.DictField(
         child=SharedMaintainerSerializer(),
-        help_text="Maintainers every selected suggestion came with, with the same status, keyed by GitHub ID. Maintainers added by hand are left out.",
+        help_text="Maintainers every selected suggestion came with, with the same status and orphan status, keyed by GitHub ID. Maintainers added by hand are left out.",
     )
     url_references = serializers.DictField(
         child=SuggestionStatusUrlReferenceSerializer(),

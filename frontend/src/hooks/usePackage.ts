@@ -1,4 +1,4 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { useMutationState, useQueryClient } from "@tanstack/react-query";
 import {
   getListSuggestionsQueryKey,
   useAddSuggestionPackage,
@@ -15,43 +15,65 @@ import { optimisticSuggestionHandlers, withStatus } from "@/hooks/optimisticSugg
 import {
   invalidateActivityLog,
   invalidateCachedSuggestion,
+  invalidateSharedState,
   staleQuietly,
 } from "@/utils/suggestionCache";
 
 type MutationVars = { id: number; data: PatchedSuggestionPackageUpdate };
 
+/** Shared by the mutations that ignore, restore or delete packages of a suggestion, to tell which packages are pending. */
+function packageMutationKey(suggestionId: number) {
+  return ["suggestionPackages", suggestionId];
+}
+
+/** The packages of a suggestion that are being ignored, restored or deleted. */
+export function usePendingPackageAttributes(suggestionId: number): Set<string> {
+  const pending = useMutationState({
+    filters: { mutationKey: packageMutationKey(suggestionId), status: "pending" },
+    select: (mutation) => {
+      const vars = mutation.state.variables as MutationVars | DeleteMutationVars | undefined;
+      if (!vars) return [];
+      return "data" in vars ? (vars.data.package_attributes ?? []) : vars.params.package_attributes;
+    },
+  });
+  return new Set(pending.flat());
+}
+
 export function usePackageMutation(suggestionId: number) {
   const queryClient = useQueryClient();
 
   return useUpdateSuggestionPackage({
-    mutation: optimisticSuggestionHandlers(queryClient, suggestionId, {
-      patch: (prev, { data: { package_attributes, ignored } }: MutationVars) => {
-        if (!package_attributes?.length) return prev;
+    mutation: {
+      mutationKey: packageMutationKey(suggestionId),
+      ...optimisticSuggestionHandlers(queryClient, suggestionId, {
+        patch: (prev, { data: { package_attributes, ignored } }: MutationVars) => {
+          if (!package_attributes?.length) return prev;
 
-        let packages = prev.packages;
-        for (const attr of package_attributes) {
-          packages = withStatus(packages, attr, ignored ? "ignored" : "active");
-        }
+          let packages = prev.packages;
+          for (const attr of package_attributes) {
+            packages = withStatus(packages, attr, ignored ? "ignored" : "active");
+          }
 
-        // Packages becoming active or ignored change which maintainers are orphans.
-        // The alternative is to invalidate the whole suggestion to fetch it back from the server.
-        // Doing it quickly here in the frontend makes it possible to have instant optimistic update.
-        const maintainers = recomputeOrphans(packages, prev.maintainers);
+          // Packages becoming active or ignored change which maintainers are orphans.
+          // The alternative is to invalidate the whole suggestion to fetch it back from the server.
+          // Doing it quickly here in the frontend makes it possible to have instant optimistic update.
+          const maintainers = recomputeOrphans(packages, prev.maintainers);
 
-        return { ...prev, packages, maintainers };
-      },
-      errorTitle: ({ data }) =>
-        `Failed to ${data.ignored ? "ignore" : "restore"} ${(data.package_attributes?.length ?? 0) > 1 ? "packages" : "package"}`,
-      conflictTitle: ({ data }) =>
-        `${(data.package_attributes?.length ?? 0) > 1 ? "Packages" : "Package"} already ${data.ignored ? "ignored" : "restored"}`,
-      onSuccess: () => {
-        // A new activity log entry is created server-side.
-        // The suggestion cache is correct via the optimistic update.
-        invalidateActivityLog(queryClient, suggestionId);
-        // A package moving in/out of `active` can affect the "with package" list filter.
-        staleQuietly(queryClient, getListSuggestionsQueryKey());
-      },
-    }),
+          return { ...prev, packages, maintainers };
+        },
+        errorTitle: ({ data }) =>
+          `Failed to ${data.ignored ? "ignore" : "restore"} ${(data.package_attributes?.length ?? 0) > 1 ? "packages" : "package"}`,
+        conflictTitle: ({ data }) =>
+          `${(data.package_attributes?.length ?? 0) > 1 ? "Packages" : "Package"} already ${data.ignored ? "ignored" : "restored"}`,
+        onSuccess: () => {
+          // A new activity log entry is created server-side.
+          // The suggestion cache is correct via the optimistic update.
+          invalidateActivityLog(queryClient, suggestionId);
+          // A package moving in/out of `active` can affect the "with package" list filter.
+          staleQuietly(queryClient, getListSuggestionsQueryKey());
+        },
+      }),
+    },
   });
 }
 
@@ -66,6 +88,7 @@ export function useAddPackageMutation(suggestionId: number) {
         invalidateActivityLog(queryClient, suggestionId);
         staleQuietly(queryClient, getListSuggestionsQueryKey());
       },
+      onSettled: () => invalidateSharedState(queryClient),
     },
   });
 }
@@ -76,29 +99,32 @@ export function useDeletePackageMutation(suggestionId: number) {
   const queryClient = useQueryClient();
 
   return useDeleteSuggestionPackage({
-    mutation: optimisticSuggestionHandlers(queryClient, suggestionId, {
-      patch: (prev, { params }: DeleteMutationVars) => {
-        // Packages the matcher found too stay, which only the server knows.
-        const packages = { ...prev.packages };
-        for (const attr of params.package_attributes) {
-          delete packages[attr];
-        }
-        const unavailable_packages = prev.unavailable_packages.filter(
-          (attr) => !params.package_attributes.includes(attr),
-        );
-        return { ...prev, packages, unavailable_packages };
-      },
-      errorTitle: ({ params }) =>
-        `Failed to delete ${params.package_attributes.length > 1 ? "packages" : "package"}`,
-      conflictTitle: ({ params }) =>
-        `${params.package_attributes.length > 1 ? "Packages" : "Package"} already deleted`,
-      onSuccess: () => {
-        // The maintainers of the deleted package go away too, which only the server knows.
-        invalidateCachedSuggestion(queryClient, suggestionId);
-        invalidateActivityLog(queryClient, suggestionId);
-        staleQuietly(queryClient, getListSuggestionsQueryKey());
-      },
-    }),
+    mutation: {
+      mutationKey: packageMutationKey(suggestionId),
+      ...optimisticSuggestionHandlers(queryClient, suggestionId, {
+        patch: (prev, { params }: DeleteMutationVars) => {
+          // Packages the matcher found too stay, which only the server knows.
+          const packages = { ...prev.packages };
+          for (const attr of params.package_attributes) {
+            delete packages[attr];
+          }
+          const unavailable_packages = prev.unavailable_packages.filter(
+            (attr) => !params.package_attributes.includes(attr),
+          );
+          return { ...prev, packages, unavailable_packages };
+        },
+        errorTitle: ({ params }) =>
+          `Failed to delete ${params.package_attributes.length > 1 ? "packages" : "package"}`,
+        conflictTitle: ({ params }) =>
+          `${params.package_attributes.length > 1 ? "Packages" : "Package"} already deleted`,
+        onSuccess: () => {
+          // The maintainers of the deleted package go away too, which only the server knows.
+          invalidateCachedSuggestion(queryClient, suggestionId);
+          invalidateActivityLog(queryClient, suggestionId);
+          staleQuietly(queryClient, getListSuggestionsQueryKey());
+        },
+      }),
+    },
   });
 }
 

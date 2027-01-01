@@ -2,29 +2,41 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
+from django.conf import settings
 from django.contrib.auth.models import User
 
 from shared.auth.utils import ismaintainer
-from shared.models.nix_evaluation import NixChannel
+from shared.models.nix_evaluation import NixChannel, NixEvaluation, NixpkgsBranch
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize(("at_tip", "expected"), [(True, True), (False, False)])
-def test_ismaintainer_respects_channel_tip(
-    at_tip: bool,
+@pytest.mark.parametrize(
+    ("branch_name", "newer_evaluation_state", "expected"),
+    [
+        (settings.TRACKING_BRANCH, None, True),
+        (settings.TRACKING_BRANCH, NixEvaluation.EvaluationState.COMPLETED, False),
+        (settings.TRACKING_BRANCH, NixEvaluation.EvaluationState.IN_PROGRESS, True),
+        ("release-26.05", None, False),
+    ],
+)
+def test_ismaintainer_from_latest_completed_tracking_evaluation(
+    branch_name: str,
+    newer_evaluation_state: NixEvaluation.EvaluationState | None,
     expected: bool,
     user: User,
-    channel: NixChannel,
+    make_branch: Callable[..., NixpkgsBranch],
+    make_channel: Callable[..., NixChannel],
     make_evaluation: Callable[..., Any],
     make_drv: Callable[..., Any],
     make_maintainer_from_user: Callable[..., Any],
 ) -> None:
-    branch_head = channel.release_branch.head_sha1_commit if at_tip else None
-    evaluation = make_evaluation(
-        channel=channel,
-        commit_sha1=branch_head,
+    channel = make_channel(
+        channel_branch=branch_name, release_branch=make_branch(name=branch_name)
     )
+    evaluation = make_evaluation(channel=channel)
     make_drv(evaluation=evaluation, maintainer=make_maintainer_from_user(user))
+    if newer_evaluation_state is not None:
+        make_evaluation(channel=channel, state=newer_evaluation_state)
     assert ismaintainer(user) is expected
 
 

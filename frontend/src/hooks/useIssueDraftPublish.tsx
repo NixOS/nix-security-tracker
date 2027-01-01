@@ -9,6 +9,7 @@ import { IssuePublishedToast } from "@/components/issues/IssuePublishedToast";
 import { getApiErrorMessage } from "@/utils/apiError";
 import {
   clearCachedIssueDraftLists,
+  invalidateSharedState,
   patchCachedSuggestionsMatching,
   staleQuietly,
 } from "@/utils/suggestionCache";
@@ -40,6 +41,7 @@ export function useIssueDraftPublishMutation() {
           description: getApiErrorMessage(err),
         });
       },
+      onSettled: () => invalidateSharedState(queryClient),
     },
   });
 }

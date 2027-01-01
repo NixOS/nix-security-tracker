@@ -39,7 +39,7 @@ export function rejectionReasonLabel(rejection_reason: RejectionReasonEnum): str
     case "hardware_only_cpe":
       return "hardware only CPE";
     case "max_matches_exceeded":
-      return "max matched exceeded";
+      return "too many matches";
     case "known_vulnerability":
       return "known vulnerability";
     case "no_matches":

@@ -7,6 +7,8 @@ import time
 from itertools import batched, groupby
 
 import github_graphql as schema
+from django.db import transaction
+from django.utils import timezone
 from github import Github, GithubException
 from sgqlc.operation import Operation
 
@@ -16,6 +18,7 @@ from shared.models.issue import (
     GitHubClosingReference,
     GitHubItem,
     GitHubSyncError,
+    NixpkgsIssue,
 )
 
 logger = logging.getLogger(__name__)
@@ -124,16 +127,26 @@ def sync_github_events(github: Github) -> None:
                     )
                     pull_request.add_events(pr_events)
                     pull_requests.append(pull_request)
-                GitHubClosingReference.objects.filter(issue=item).exclude(
-                    pull_request__in=pull_requests
-                ).delete()
-                GitHubClosingReference.objects.bulk_create(
-                    [
-                        GitHubClosingReference(pull_request=pull_request, issue=item)
-                        for pull_request in pull_requests
-                    ],
-                    ignore_conflicts=True,
-                )
+                # A removed reference leaves nothing behind, so its issues are marked as changed together with the removal.
+                with transaction.atomic():
+                    removed, _ = (
+                        GitHubClosingReference.objects.filter(issue=item)
+                        .exclude(pull_request__in=pull_requests)
+                        .delete()
+                    )
+                    if removed:
+                        NixpkgsIssue.objects.filter(github_items=item).update(
+                            updated_at=timezone.now()
+                        )
+                    GitHubClosingReference.objects.bulk_create(
+                        [
+                            GitHubClosingReference(
+                                pull_request=pull_request, issue=item
+                            )
+                            for pull_request in pull_requests
+                        ],
+                        ignore_conflicts=True,
+                    )
                 found.append(item)
             GitHubSyncError.objects.filter(item__in=found).delete()
             logger.info(

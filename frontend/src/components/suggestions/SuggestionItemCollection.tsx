@@ -19,6 +19,7 @@ type Props<T> = {
   ignoredCount?: number;
   /** Separating lines between rows instead of a plain gap. */
   dividers?: boolean;
+  header?: ComponentChildren;
   footer?: ComponentChildren;
 };
 
@@ -32,6 +33,7 @@ export function SuggestionItemCollection<T>({
   testId,
   renderRow,
   dividers = false,
+  header,
   footer,
   ignoredCount = ignoredRows(rows).length,
 }: Props<T>) {
@@ -54,6 +56,7 @@ export function SuggestionItemCollection<T>({
         </ToggleRoot>
       }
       testId={testId}
+      header={header}
       footer={footer}
     >
       {(pageRows) => (

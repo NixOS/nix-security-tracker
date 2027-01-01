@@ -7,6 +7,7 @@ from rest_framework.views import APIView
 
 from api.packages.views import PackageSearchView
 from api.suggestions.views import SuggestionViewSet
+from shared.models.linkage import CVEDerivationClusterProposal
 
 pytest_plugins = ["shared.tests.conftest"]
 
@@ -49,3 +50,20 @@ def make_client() -> Callable[..., APIClient]:
         return c
 
     return wrapped
+
+
+@pytest.fixture(
+    params=[
+        {
+            "status": CVEDerivationClusterProposal.Status.REJECTED,
+            "rejection_reason": CVEDerivationClusterProposal.RejectionReason.NOT_IN_NIXPKGS,
+        },
+        {"status": CVEDerivationClusterProposal.Status.PUBLISHED},
+    ],
+    ids=["rejected", "published"],
+)
+def frozen(request: pytest.FixtureRequest) -> dict:
+    """
+    How to make a suggestion that no longer accepts changes to its references, packages and maintainers.
+    """
+    return request.param

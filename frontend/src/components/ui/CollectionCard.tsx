@@ -67,6 +67,8 @@ type Props<T> = {
   testId?: string;
   /** Renders the items currently shown. */
   children: (shownItems: readonly T[]) => ComponentChildren;
+  /** Shown before the items, outside of pagination (e.g. a notice about the items). */
+  header?: ComponentChildren;
   /** Shown after the items, outside of pagination (e.g. a form to add an item). */
   footer?: ComponentChildren;
 };
@@ -107,6 +109,7 @@ export function CollectionCard<T>({
   containsCards = false,
   testId,
   children,
+  header,
   footer,
 }: Props<T>) {
   // Kept whatever the mode, so that a list crossing a threshold just switches mode.
@@ -162,6 +165,7 @@ export function CollectionCard<T>({
       }
       testId={testId}
     >
+      {header}
       <HeightTransition id={itemsId} trigger={expanded}>
         {children(shownItems)}
       </HeightTransition>

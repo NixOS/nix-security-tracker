@@ -7,6 +7,7 @@ from django.db.models.query import QuerySet
 from django.shortcuts import get_object_or_404
 from django.template.defaultfilters import truncatewords
 from django_filters import rest_framework as filters
+from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import (
     OpenApiParameter,
     extend_schema,
@@ -82,6 +83,13 @@ class SuggestionStatusSerializer(serializers.ModelSerializer):
         model = CVEDerivationClusterProposal
         extra_kwargs = {"status": {"required": True}}
         fields = ["status", "rejection_reason", "comment"]
+
+    def validate_rejection_reason(
+        self, value: CVEDerivationClusterProposal.RejectionReason | None
+    ) -> CVEDerivationClusterProposal.RejectionReason | None:
+        if value == CVEDerivationClusterProposal.RejectionReason.MAX_MATCHES_EXCEEDED:
+            self.fields["rejection_reason"].fail("invalid_choice", input=value)
+        return value
 
     def to_representation(self, instance: CVEDerivationClusterProposal) -> dict:
         result = super().to_representation(instance)
@@ -203,6 +211,16 @@ BULK_FILTER_PARAMETERS = [
         name="affected_product_version",
         type=str,
         description="Select suggestions where the affected product carries this version or version bound (exact match, requires affected_product).",
+    ),
+    OpenApiParameter(
+        name="created_at_after",
+        type=OpenApiTypes.DATE,
+        description="Select suggestions created on or after a day (YYYY-MM-DD).",
+    ),
+    OpenApiParameter(
+        name="created_at_before",
+        type=OpenApiTypes.DATE,
+        description="Select suggestions created on or before a day (YYYY-MM-DD).",
     ),
 ]
 

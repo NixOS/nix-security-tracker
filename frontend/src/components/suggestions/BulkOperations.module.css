@@ -1,0 +1,94 @@
+/* Without operations to offer, the frame is transparent but takes the same room, so that the header doesn't move. */
+.zone {
+  --zone-border: var(--border-thin);
+
+  border: var(--zone-border) solid transparent;
+  border-radius: var(--radius);
+  transition:
+    border-color 0.2s ease,
+    box-shadow 0.2s ease;
+}
+
+.header {
+  position: relative;
+  padding: var(--space-s) var(--space-m);
+  border-radius: calc(var(--radius) - var(--zone-border));
+  transition:
+    background-color 0.2s ease,
+    color 0.2s ease;
+}
+
+.summary {
+  margin-left: auto;
+}
+
+.toggle {
+  font: inherit;
+  font-weight: bold;
+  color: var(--fg);
+  border: none;
+  background: none;
+  padding: 0;
+  cursor: pointer;
+  transition: color 0.2s ease;
+}
+
+/* The whole header toggles the operations, like a button. */
+.toggle:enabled::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.toggle:disabled {
+  color: var(--gray);
+  cursor: not-allowed;
+}
+
+/* Folded but openable: the header looks like a button, as the view toggles do. */
+.zone[data-openable] {
+  border-color: var(--gray);
+}
+
+.zone[data-openable] .header {
+  background-color: var(--faint-gray);
+}
+
+.zone[data-openable]:not(:has(.operations)):hover {
+  border-color: var(--nixos-blue);
+}
+
+/* Diagonal stripes above and below the operations. */
+.operations {
+  --stripes-height: var(--space-s);
+  --stripes: repeating-linear-gradient(
+    -45deg,
+    var(--nixos-blue) 0,
+    var(--nixos-blue) 0.5em,
+    transparent 0.5em,
+    transparent 1em
+  );
+
+  padding: calc(var(--stripes-height) + var(--space-m)) var(--space-m);
+  background:
+    var(--stripes) top / 100% var(--stripes-height) no-repeat,
+    var(--stripes) bottom / 100% var(--stripes-height) no-repeat;
+}
+
+/* Unfolded: the operations are mounted, which they stay while folding away. */
+/* NOTE(@florentc): The shadow is the one of the shadow utility, which can't follow the operations folding away. */
+.zone:has(.operations) {
+  border-color: var(--gray);
+  box-shadow: 0 4px 12px light-dark(rgb(0 0 0 / 0.15), rgb(255 255 255 / 0.15));
+}
+
+.zone:has(.operations) .header {
+  background-color: var(--nixos-blue);
+  color: white;
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.zone:has(.operations) .toggle {
+  color: white;
+}

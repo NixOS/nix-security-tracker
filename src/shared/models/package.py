@@ -25,15 +25,9 @@ class Package(models.Model):
     search_vector = SearchVectorField(null=True)
 
     class Meta:  # type: ignore[override]
-        constraints = [
-            models.UniqueConstraint(
-                fields=["name", "homepage"],
-                nulls_distinct=False,
-                name="package_name_homepage_unique",
-            ),
-        ]
         indexes = [
             GinIndex(fields=["search_vector"]),
+            models.Index(fields=["name", "homepage"], name="package_name_homepage_idx"),
             GinIndex(
                 name="package_name_trgm_idx",
                 fields=["name"],
