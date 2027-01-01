@@ -7,25 +7,31 @@ from django.core.management import call_command
 from django.core.management.base import CommandError
 
 
+def _docs_passed(mock_prepare_many: MagicMock) -> int:
+    """Total number of CVE documents handed to prepare_many across all calls."""
+    return sum(len(call.args[0]) for call in mock_prepare_many.call_args_list)
+
+
 @patch("shared.management.commands.ingest_bulk_cve.path")
-@patch("shared.management.commands.ingest_bulk_cve.transaction")
+@patch("shared.management.commands.ingest_bulk_cve.flush")
 @patch("shared.management.commands.ingest_bulk_cve.CveIngestion")
 @patch("shared.management.commands.ingest_bulk_cve.glob")
 @patch("shared.management.commands.ingest_bulk_cve.get_gh")
-@patch("shared.management.commands.ingest_bulk_cve.make_cve")
+@patch("shared.management.commands.ingest_bulk_cve.prepare_many")
 @patch("builtins.open")
 class TestIngestBulkCve:
     def test_filtering_logic(
         self,
         mock_open: MagicMock,
-        mock_make_cve: MagicMock,
+        mock_prepare_many: MagicMock,
         mock_get_gh: MagicMock,
         mock_glob: MagicMock,
         mock_cve_ingestion: MagicMock,
-        mock_transaction: MagicMock,
+        mock_flush: MagicMock,
         mock_path: MagicMock,
     ) -> None:
         # Setup mocks
+        mock_prepare_many.return_value = (MagicMock(), [])
         mock_path.exists.return_value = True
         mock_path.basename.side_effect = lambda x: x.split("/")[-1]
         mock_release = MagicMock()
@@ -74,8 +80,8 @@ class TestIngestBulkCve:
 
             # Full range (should ingest all)
             call_command("ingest_bulk_cve")
-            assert mock_make_cve.call_count == len(cve_data)
-            mock_make_cve.reset_mock()
+            assert _docs_passed(mock_prepare_many) == len(cve_data)
+            mock_prepare_many.reset_mock()
 
             # Specific date range
             call_command(
@@ -84,8 +90,8 @@ class TestIngestBulkCve:
                 to_date=date.fromisoformat("2024-01-31"),
             )
             # CVE-2024-0001.json fits
-            assert mock_make_cve.call_count == 1
-            mock_make_cve.reset_mock()
+            assert _docs_passed(mock_prepare_many) == 1
+            mock_prepare_many.reset_mock()
 
             # Year range (fast-path)
             call_command(
@@ -94,8 +100,8 @@ class TestIngestBulkCve:
                 to_date=date.fromisoformat("2024-12-31"),
             )
             # Both 2024 CVEs fit
-            assert mock_make_cve.call_count == 2
-            mock_make_cve.reset_mock()
+            assert _docs_passed(mock_prepare_many) == 2
+            mock_prepare_many.reset_mock()
 
             # Test 4: Invalid date range (from > to)
             with pytest.raises(CommandError, match="is after"):
