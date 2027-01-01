@@ -12,10 +12,11 @@ from shared import package_clustering
 from shared.cache_suggestions import (
     cache_suggestion,
     cache_suggestions,
+    is_version_affected,
     lock_suggestions,
 )
 from shared.models.cached import CachedSuggestions
-from shared.models.cve import Container
+from shared.models.cve import Container, Version
 from shared.models.linkage import (
     CVEDerivationClusterProposal,
     DerivationClusterProposalLink,
@@ -588,3 +589,19 @@ def test_caching_queries_do_not_grow_with_suggestions(
         cache_suggestions([second, third])
 
     assert len(two_suggestions) == len(one_suggestion)
+
+
+@pytest.mark.parametrize(
+    "statuses, expected",
+    [
+        ([], Version.Status.UNKNOWN),
+        (["unaffected"], Version.Status.UNAFFECTED),
+        (["unaffected", "unknown"], Version.Status.UNKNOWN),
+        (["affected", "unknown"], Version.Status.AFFECTED),
+        (["affected", "unaffected"], Version.Status.AFFECTED),
+        (["unaffected", "unknown", "affected"], Version.Status.AFFECTED),
+    ],
+)
+def test_version_status_priority(statuses: list[str], expected: Version.Status) -> None:
+    """A version is affected if any constraint says so, and unknown before unaffected."""
+    assert is_version_affected(statuses) == expected

@@ -75,6 +75,14 @@ $(nix-build -A tests.vm.driverInteractive)/bin/nixos-test-driver
 > [!NOTE]
 > All tests run [on each pull request](../.github/workflows/builds.yaml).
 
+### Property tests
+
+For pure functions, such as version parsing and matching, prefer [property tests](https://hypothesis.readthedocs.io/) over lists of examples.
+A property test states a rule that must hold for all inputs, and Hypothesis generates inputs to find one that breaks it.
+
+Reuse the generators in [`shared/tests/strategies.py`](../src/shared/tests/strategies.py), and add new ones there.
+See [`shared/tests/test_properties.py`](../src/shared/tests/test_properties.py) for examples.
+
 ## Debugging
 
 For debugging, the web server can be run separately on the console:

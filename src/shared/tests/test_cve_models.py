@@ -29,6 +29,7 @@ def test_version_constraint_str_none() -> None:
     assert v.version_constraint_str() is None
 
 
+# FIXME(@Hijanhv): The version examples below could be replaced by properties in `shared/tests/test_properties.py`.
 def test_version_affects_less_equal() -> None:
     v = Version(status=Version.Status.AFFECTED, less_equal="1.5.0")
     assert v.affects("1.4.0") == Version.Status.AFFECTED
