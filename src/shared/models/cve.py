@@ -257,6 +257,8 @@ class Version(models.Model):
         """
         if not version:
             return Version.Status.UNKNOWN
+        # FIXME(@Hijanhv): With an upper bound, `self.version` is the start of the range, but it's ignored here, see #1627.
+        # Cover this with property tests in `shared/tests/test_properties.py` rather than more examples.
         bound = self.less_equal or self.less_than or self.version
         if not bound:
             return Version.Status.UNKNOWN

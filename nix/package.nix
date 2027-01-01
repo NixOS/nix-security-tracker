@@ -40,6 +40,7 @@
   # tests
   freezegun,
   graphql-core,
+  hypothesis,
   pytest,
   pytest-django,
   playwright,
@@ -99,6 +100,7 @@ buildPythonPackage (finalAttrs: {
   nativeCheckInputs = [
     freezegun
     graphql-core
+    hypothesis
     pytest
     pytest-django
     pytest-playwright
